@@ -165,6 +165,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         data = response.json()
 
         message = data["choices"][0]["message"]
+        finish_reason = data["choices"][0].get("finish_reason")
         answer = message.get("content") or ""
 
         # tools + HITL (W3/W4): якщо модель попросила інструмент — виконати;
@@ -194,6 +195,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         request_id=request_id,
         model=model,
         prompt_version=prompt_version,
+        finish_reason=finish_reason,
         status=http_status,
         latency_ms=latency_ms,
         prompt_tokens=prompt_tokens,
@@ -202,7 +204,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         error=error,
     )
     await log_request(
-        request_id, model, prompt_version, latency_ms,
+        request_id, model, prompt_version, latency_ms, finish_reason,
         prompt_tokens, completion_tokens, cost_usd, http_status,
     )
 
@@ -283,6 +285,7 @@ async def log_request(
     model: str,
     prompt_version: str,
     latency_ms: int,
+    finish_reason: str,
     prompt_tokens: int,
     completion_tokens: int,
     cost_usd: Decimal | None,
@@ -291,10 +294,10 @@ async def log_request(
     try:
         async with app.state.db.connection() as conn:
             await conn.execute(
-                "INSERT INTO requests (request_id, model, prompt_version, latency_ms, "
+                "INSERT INTO requests (request_id, model, prompt_version, latency_ms, finish_reason,"
                 "prompt_tokens, completion_tokens, cost_usd, status) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                (request_id, model, prompt_version, latency_ms,
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (request_id, model, prompt_version, latency_ms, finish_reason,
                  prompt_tokens, completion_tokens, cost_usd, str(http_status)),
             )
     except Exception as e:

@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS requests (
     provider        TEXT,
     prompt_version  TEXT,
     latency_ms      INTEGER,
+    finish_reason    TEXT,
     prompt_tokens   INTEGER,
     completion_tokens INTEGER,
     cost_usd        NUMERIC(10, 6),
