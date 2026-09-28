@@ -28,7 +28,7 @@ CREATE TABLE prompt_activations (
     from_version TEXT,
     to_version   TEXT NOT NULL,
     action       TEXT NOT NULL CHECK (action IN ('promote', 'rollback')),
-    actor        TEXT NOT NULL,
+    actor        TEXT,
     reason       TEXT,
     activated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     FOREIGN KEY (name, to_version) REFERENCES prompts (name, version)
