@@ -29,7 +29,6 @@ GATEWAY = os.getenv("GATEWAY_URL", "http://gateway:4000")
 DB_CONN = os.getenv("DB_CONN", "host=postgres dbname=llmops user=llmops password=llmops")
 DEFAULT_MODEL = os.getenv("MODEL", "mock")
 SUPPORT_ASSISTANT_PROMPT_NAME = os.getenv("SUPPORT_ASSISTANT_PROMPT_NAME", "support-system")
-DB_POOL_TIMEOUT_S = float(os.getenv("DB_POOL_TIMEOUT_S", "30"))
 
 # structured logging: один JSON-рядок на подію → `docker compose logs service | jq`
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -40,26 +39,16 @@ def log_event(event: str, **fields) -> None:
     logger.info(json.dumps({"event": event, **fields}, default=str))
 
 
-def format_version_id(name: str, major: int, minor: int, release_date: date) -> str:
-    return f"{name}-v{major}.{minor}-{release_date:%Y%m%d}"
-
-
 # ---------------------------------------------------------------------------
 # app + lifespan — спільні ресурси на весь сервіс
 # ---------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # один HTTP-клієнт (аналог IHttpClientFactory) і один пул конектів до Postgres
     app.state.http = httpx.AsyncClient(timeout=60.0)
     app.state.db = AsyncConnectionPool(
-        DB_CONN,
-        min_size=1,
-        max_size=10,
-        open=False,
-        timeout=DB_POOL_TIMEOUT_S,
-        kwargs={"row_factory": dict_row},
+        DB_CONN, min_size=1, max_size=10, open=False, kwargs={"row_factory": dict_row}
     )
-    await app.state.db.open()  # не чекає БД — сервіс підніметься навіть якщо Postgres ще стартує
+    await app.state.db.open()
     yield
     await app.state.db.close()
     await app.state.http.aclose()
@@ -160,10 +149,12 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     }
 
     answer = ""
-    tool_call: str | None = None
-    error_type: str | None = None
-    error: str | None = None
-    prompt_tokens = completion_tokens = http_status = 0  # 0 = відповіді не було
+    tool_call = None
+    error = None
+    prompt_tokens = 0
+    completion_tokens = 0
+    http_status = 0  # 0 = відповіді не було
+
     try:
         response = await app.state.http.post(
             f"{GATEWAY}/v1/chat/completions",
