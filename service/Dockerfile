@@ -1,10 +1,7 @@
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
-WORKDIR /src
-COPY . .
-RUN dotnet publish -c Release -o /app
-
-FROM mcr.microsoft.com/dotnet/aspnet:8.0
+FROM python:3.12-slim
 WORKDIR /app
-COPY --from=build /app .
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
 EXPOSE 8080
-ENTRYPOINT ["dotnet", "Service.dll"]
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
