@@ -22,5 +22,17 @@ CREATE TABLE IF NOT EXISTS prompts (
     PRIMARY KEY (name, version)
 );
 
+CREATE TABLE prompt_activations (
+    id           BIGSERIAL PRIMARY KEY,
+    name         TEXT NOT NULL,
+    from_version TEXT,
+    to_version   TEXT NOT NULL,
+    action       TEXT NOT NULL CHECK (action IN ('promote', 'rollback')),
+    actor        TEXT NOT NULL,
+    reason       TEXT,
+    activated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (name, to_version) REFERENCES prompts (name, version)
+);
+
 CREATE INDEX IF NOT EXISTS idx_requests_created_at ON requests (created_at);
 CREATE INDEX IF NOT EXISTS idx_requests_model ON requests (model);

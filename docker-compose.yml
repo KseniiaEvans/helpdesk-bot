@@ -40,9 +40,11 @@ services:
       - POSTGRES_DB=llmops
     ports: ["5432:5432"]
     volumes:
-      - ./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+      - ./db/migrations/002_promote_prompt.sql:/docker-entrypoint-initdb.d/002_promote_prompt.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/003_seed.sql:ro
       - pgdata:/var/lib/postgresql/data
-      
+
   # --- optional (advanced): docker compose --profile advanced up ---
   redis:
     image: redis:7
