@@ -7,17 +7,20 @@ import logging
 import os
 import time
 import uuid
+from pydantic import BaseModel, Field
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
-from prompt_registry import promote_prompt, get_prompts
 
 import httpx
+from fastapi import FastAPI, Header, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+
 import psycopg
-from fastapi import FastAPI, Header, HTTPException, Response, status
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, Field
+
+import prompt_registry as registry
 
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
@@ -26,6 +29,7 @@ GATEWAY = os.getenv("GATEWAY_URL", "http://gateway:4000")
 DB_CONN = os.getenv("DB_CONN", "host=postgres dbname=llmops user=llmops password=llmops")
 DEFAULT_MODEL = os.getenv("MODEL", "mock")
 SUPPORT_ASSISTANT_PROMPT_NAME = os.getenv("SUPPORT_ASSISTANT_PROMPT_NAME", "support-system")
+DB_POOL_TIMEOUT_S = float(os.getenv("DB_POOL_TIMEOUT_S", "30"))
 
 # structured logging: один JSON-рядок на подію → `docker compose logs service | jq`
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -48,7 +52,12 @@ async def lifespan(app: FastAPI):
     # один HTTP-клієнт (аналог IHttpClientFactory) і один пул конектів до Postgres
     app.state.http = httpx.AsyncClient(timeout=60.0)
     app.state.db = AsyncConnectionPool(
-        DB_CONN, min_size=1, max_size=10, open=False, kwargs={"row_factory": dict_row}
+        DB_CONN,
+        min_size=1,
+        max_size=10,
+        open=False,
+        timeout=DB_POOL_TIMEOUT_S,
+        kwargs={"row_factory": dict_row},
     )
     await app.state.db.open()  # не чекає БД — сервіс підніметься навіть якщо Postgres ще стартує
     yield
@@ -57,6 +66,33 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Helpdesk LLM service", version="0.1.0", lifespan=lifespan)
+
+
+# ---------------------------------------------------------------------------
+# exception handlers — одне місце, де помилки БД перетворюються на HTTP-відповідь
+# ---------------------------------------------------------------------------
+@app.exception_handler(psycopg.OperationalError)  # БД недоступна, обрив, PoolTimeout
+async def db_unavailable_handler(request: Request, exc: psycopg.OperationalError):
+    log_event(
+        "db_error",
+        request_id=getattr(request.state, "request_id", None),
+        path=request.url.path,
+        kind="unavailable",
+        error=repr(exc),
+    )
+    return JSONResponse(status_code=503, content={"detail": "database unavailable"})
+
+
+@app.exception_handler(psycopg.Error)  # помилка в запиті чи схемі — це баг
+async def db_error_handler(request: Request, exc: psycopg.Error):
+    log_event(
+        "db_error",
+        request_id=getattr(request.state, "request_id", None),
+        path=request.url.path,
+        kind="query",
+        error=repr(exc),
+    )
+    return JSONResponse(status_code=500, content={"detail": "database error"})
 
 
 # ---------------------------------------------------------------------------
@@ -84,8 +120,9 @@ class PromptOut(BaseModel):
 # routes
 # ---------------------------------------------------------------------------
 @app.post("/chat", response_model=ChatOut)
-async def chat(body: ChatIn, response: Response) -> ChatOut:
+async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     request_id = uuid.uuid4()
+    request.state.request_id = request_id
     response.headers["X-Request-ID"] = str(request_id)
     started_at = time.perf_counter()
 
@@ -96,13 +133,16 @@ async def chat(body: ChatIn, response: Response) -> ChatOut:
     model = DEFAULT_MODEL  # TODO(student, W2)
 
     # промпт (W1): активна версія з реєстру (таблиця prompts)
-    prompt = await get_active_prompt(SUPPORT_ASSISTANT_PROMPT_NAME)
+    async with app.state.db.connection() as conn: 
+        prompt = await registry.get_active_prompt(conn, SUPPORT_ASSISTANT_PROMPT_NAME)
+
     if prompt is None:
         log_event("prompt_missing", request_id=request_id, prompt_name=SUPPORT_ASSISTANT_PROMPT_NAME)
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"no active prompt '{SUPPORT_ASSISTANT_PROMPT_NAME}'",
+            detail=f"no active or fallback prompt '{SUPPORT_ASSISTANT_PROMPT_NAME}'",
         )
+
     prompt_version = prompt["version"]
     system_prompt = prompt["body"]
 
@@ -121,6 +161,7 @@ async def chat(body: ChatIn, response: Response) -> ChatOut:
 
     answer = ""
     tool_call: str | None = None
+    error_type: str | None = None
     error: str | None = None
     prompt_tokens = completion_tokens = http_status = 0  # 0 = відповіді не було
     try:
@@ -139,8 +180,8 @@ async def chat(body: ChatIn, response: Response) -> ChatOut:
         # перед незворотною дією (створити тікет) спитати людину. поки лише читаємо назву.
         # TODO(student, W3/W4)
         tools = message.get("tool_calls")
-        if isinstance(tools, list) and tools:
-            tool_call = tools[0]["function"]["name"]
+        if isinstance(tools, list) and tools and isinstance(tools[0], dict):
+            tool_call = (tools[0].get("function") or {}).get("name")
 
         usage = data["usage"]
         prompt_tokens = int(usage["prompt_tokens"])
@@ -166,6 +207,7 @@ async def chat(body: ChatIn, response: Response) -> ChatOut:
         latency_ms=latency_ms,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
+        error_type=error_type,
         error=error,
     )
     await log_request(
@@ -199,33 +241,19 @@ async def cost():
 
 @app.get("/prompts", response_model=list[PromptOut])  # W1/W2: [ { name, version, active } ]
 async def list_prompts():
-    try:
-        async with app.state.db.connection() as conn:
-            return await get_prompts(conn)
-    except psycopg.Error as e:
-        log_event("db_error", where="list_prompts", error=repr(e))
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="prompt registry unavailable",
-        )
+    async with app.state.db.connection() as conn:
+        return await registry.get_prompts(conn)
+
 
 @app.post("/prompts/{version}/activate")
 async def activate_prompt(
     version: str,
     x_actor: str | None = Header(default=None),
 ):
-    try:
-        async with app.state.db.connection() as conn:
-            result = await promote_prompt(
-                conn, SUPPORT_ASSISTANT_PROMPT_NAME, version, x_actor
-            )
-    except psycopg.OperationalError as e:
-        log_event("db_error", where="activate_prompt", error=repr(e))
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="prompt registry unavailable")
-    
-    except psycopg.Error as e:
-        log_event("db_error", where="activate_prompt", error=repr(e))
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail="prompt registry error")
+    async with app.state.db.connection() as conn:
+        result = await registry.promote_prompt(
+            conn, SUPPORT_ASSISTANT_PROMPT_NAME, version, x_actor
+        )
 
     if result["status"] == "not_found":
         raise HTTPException(
@@ -256,31 +284,13 @@ async def approvals():
 
 
 # ---------------------------------------------------------------------------
-# db helpers
+# helpers
 # ---------------------------------------------------------------------------
-async def get_active_prompt(name: str) -> dict | None:
-    try:
-        async with app.state.db.connection() as conn:
-            cur = await conn.execute(
-                """
-                SELECT name, version::text AS version, body
-                FROM prompts
-                WHERE name = %s AND active = true
-                LIMIT 1;
-                """,
-                (name,),
-            )
-            return await cur.fetchone()
-    except psycopg.Error as e:
-        log_event("db_error", where="get_active_prompt", error=repr(e))
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="prompt registry unavailable")
-
-
 # пише один рядок у requests. якщо лог впав — запит користувача все одно віддаємо.
 async def log_request(
     request_id: uuid.UUID,
     model: str,
-    prompt_version: str, 
+    prompt_version: str,
     latency_ms: int,
     prompt_tokens: int,
     completion_tokens: int,
