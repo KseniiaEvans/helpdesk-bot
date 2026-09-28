@@ -151,10 +151,10 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     answer = ""
     tool_call = None
     error = None
+    error_type = None
     prompt_tokens = 0
     completion_tokens = 0
     http_status = 0  # 0 = відповіді не було
-
     try:
         response = await app.state.http.post(
             f"{GATEWAY}/v1/chat/completions",
