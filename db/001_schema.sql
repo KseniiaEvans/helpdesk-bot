@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS requests (
     provider        TEXT,
     prompt_version  TEXT,
     latency_ms      INTEGER,
+    finish_reason    TEXT,
     prompt_tokens   INTEGER,
     completion_tokens INTEGER,
     cost_usd        NUMERIC(10, 6),
@@ -22,5 +23,21 @@ CREATE TABLE IF NOT EXISTS prompts (
     PRIMARY KEY (name, version)
 );
 
+CREATE TABLE prompt_activations (
+    id           BIGSERIAL PRIMARY KEY,
+    name         TEXT NOT NULL,
+    from_version TEXT,
+    to_version   TEXT NOT NULL,
+    action       TEXT NOT NULL CHECK (action IN ('promote', 'rollback')),
+    actor        TEXT,
+    reason       TEXT,
+    activated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    FOREIGN KEY (name, to_version) REFERENCES prompts (name, version)
+);
+
 CREATE INDEX IF NOT EXISTS idx_requests_created_at ON requests (created_at);
 CREATE INDEX IF NOT EXISTS idx_requests_model ON requests (model);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_prompts_one_active
+    ON prompts (name)
+    WHERE active;

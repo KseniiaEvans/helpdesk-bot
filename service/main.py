@@ -7,16 +7,21 @@ import logging
 import os
 import time
 import uuid
+from pydantic import BaseModel, Field
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
 
 import httpx
+from fastapi import FastAPI, Header, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
+
 import psycopg
-from fastapi import FastAPI, HTTPException, Response, status
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, Field
+
+from logger import log_event
+import prompt_registry as registry
 
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
@@ -26,32 +31,50 @@ DB_CONN = os.getenv("DB_CONN", "host=postgres dbname=llmops user=llmops password
 DEFAULT_MODEL = os.getenv("MODEL", "mock")
 SUPPORT_ASSISTANT_PROMPT_NAME = os.getenv("SUPPORT_ASSISTANT_PROMPT_NAME", "support-system")
 
-# structured logging: один JSON-рядок на подію → `docker compose logs service | jq`
-logging.basicConfig(level=logging.INFO, format="%(message)s")
-logger = logging.getLogger("service")
-
-
-def log_event(event: str, **fields) -> None:
-    logger.info(json.dumps({"event": event, **fields}, default=str))
-
 
 # ---------------------------------------------------------------------------
 # app + lifespan — спільні ресурси на весь сервіс
 # ---------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # один HTTP-клієнт (аналог IHttpClientFactory) і один пул конектів до Postgres
     app.state.http = httpx.AsyncClient(timeout=60.0)
     app.state.db = AsyncConnectionPool(
         DB_CONN, min_size=1, max_size=10, open=False, kwargs={"row_factory": dict_row}
     )
-    await app.state.db.open()  # не чекає БД — сервіс підніметься навіть якщо Postgres ще стартує
+    await app.state.db.open()
     yield
     await app.state.db.close()
     await app.state.http.aclose()
 
 
 app = FastAPI(title="Helpdesk LLM service", version="0.1.0", lifespan=lifespan)
+
+
+# ---------------------------------------------------------------------------
+# exception handlers — одне місце, де помилки БД перетворюються на HTTP-відповідь
+# ---------------------------------------------------------------------------
+@app.exception_handler(psycopg.OperationalError)  # БД недоступна, обрив, PoolTimeout
+async def db_unavailable_handler(request: Request, exc: psycopg.OperationalError):
+    log_event(
+        "db_error",
+        request_id=getattr(request.state, "request_id", None),
+        path=request.url.path,
+        kind="unavailable",
+        error=repr(exc),
+    )
+    return JSONResponse(status_code=503, content={"detail": "database unavailable"})
+
+
+@app.exception_handler(psycopg.Error)  # помилка в запиті чи схемі — це баг
+async def db_error_handler(request: Request, exc: psycopg.Error):
+    log_event(
+        "db_error",
+        request_id=getattr(request.state, "request_id", None),
+        path=request.url.path,
+        kind="query",
+        error=repr(exc),
+    )
+    return JSONResponse(status_code=500, content={"detail": "database error"})
 
 
 # ---------------------------------------------------------------------------
@@ -66,6 +89,7 @@ class ChatOut(BaseModel):
     content: str
     tool: str | None = None
     latency_ms: int
+    prompt_version: str
 
 
 class PromptOut(BaseModel):
@@ -78,8 +102,9 @@ class PromptOut(BaseModel):
 # routes
 # ---------------------------------------------------------------------------
 @app.post("/chat", response_model=ChatOut)
-async def chat(body: ChatIn, response: Response) -> ChatOut:
+async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     request_id = uuid.uuid4()
+    request.state.request_id = request_id
     response.headers["X-Request-ID"] = str(request_id)
     started_at = time.perf_counter()
 
@@ -90,7 +115,12 @@ async def chat(body: ChatIn, response: Response) -> ChatOut:
     model = DEFAULT_MODEL  # TODO(student, W2)
 
     # промпт (W1): активна версія з реєстру (таблиця prompts)
-    system_prompt = "You are a support assistant.";  # TODO(student, W1)
+    async with app.state.db.connection() as conn: 
+        prompt = await registry.get_active_prompt(conn, SUPPORT_ASSISTANT_PROMPT_NAME)
+
+
+    prompt_version = prompt["version"]
+    system_prompt = prompt["body"]
 
     # cache (W3): перед викликом глянути в Redis — раптом вже відповідали
     # TODO(student, W3)
@@ -108,10 +138,11 @@ async def chat(body: ChatIn, response: Response) -> ChatOut:
     answer = ""
     tool_call = None
     error = None
+    error_type = None
+    finish_reason = None
     prompt_tokens = 0
     completion_tokens = 0
     http_status = 0  # 0 = відповіді не було
-
     try:
         response = await app.state.http.post(
             f"{GATEWAY}/v1/chat/completions",
@@ -122,14 +153,15 @@ async def chat(body: ChatIn, response: Response) -> ChatOut:
         data = response.json()
 
         message = data["choices"][0]["message"]
+        finish_reason = data["choices"][0].get("finish_reason")
         answer = message.get("content") or ""
 
         # tools + HITL (W3/W4): якщо модель попросила інструмент — виконати;
         # перед незворотною дією (створити тікет) спитати людину. поки лише читаємо назву.
         # TODO(student, W3/W4)
         tools = message.get("tool_calls")
-        if isinstance(tools, list) and tools:
-            tool_call = tools[0]["function"]["name"]
+        if isinstance(tools, list) and tools and isinstance(tools[0], dict):
+            tool_call = (tools[0].get("function") or {}).get("name")
 
         usage = data["usage"]
         prompt_tokens = int(usage["prompt_tokens"])
@@ -138,34 +170,40 @@ async def chat(body: ChatIn, response: Response) -> ChatOut:
         # мережа/gateway недоступні або відповідь не розпарсилась (status лишиться 0/5xx).
         # TODO(student, W4): тут краще graceful degradation
         error = repr(e)
+        log_event('llm_request_error', request_id=request_id, error=error)
         answer = "Сервіс тимчасово недоступний."
 
     latency_ms = int((time.perf_counter() - started_at) * 1000)
 
     # cost (W2): порахувати tokens * ціна і покласти в cost_usd
-    cost_usd = None  # TODO(student, W2)
+    cost_usd: Decimal | None = None  # TODO(student, W2)
 
     # лог кожного запиту: stdout (JSON) + рядок у requests — з цього живе observability (W1) і cost (W2)
     log_event(
         "llm_request",
         request_id=request_id,
         model=model,
+        prompt_version=prompt_version,
+        finish_reason=finish_reason,
         status=http_status,
         latency_ms=latency_ms,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
+        error_type=error_type,
         error=error,
     )
-    await log_request(
-        request_id, model, latency_ms,
-        prompt_tokens, completion_tokens, cost_usd, http_status,
-    )
+    async with app.state.db.connection() as conn:
+        await registry.log_request(
+            conn, request_id, model, prompt_version, latency_ms, finish_reason,
+            prompt_tokens, completion_tokens, cost_usd, http_status,
+        )
 
     return ChatOut(
         request_id=request_id,
         content=answer,
         tool=tool_call,
-        latency_ms=latency_ms
+        latency_ms=latency_ms,
+        prompt_version=prompt_version,
     )
 
 
@@ -186,7 +224,37 @@ async def cost():
 
 @app.get("/prompts", response_model=list[PromptOut])  # W1/W2: [ { name, version, active } ]
 async def list_prompts():
-    return []
+    async with app.state.db.connection() as conn:
+        return await registry.get_prompts(conn)
+
+
+@app.post("/prompts/{version}/activate")
+async def activate_prompt(
+    version: str,
+    x_actor: str | None = Header(default=None),
+):
+    async with app.state.db.connection() as conn:
+        result = await registry.promote_prompt(
+            conn, SUPPORT_ASSISTANT_PROMPT_NAME, version, x_actor
+        )
+
+    if result["status"] == "not_found":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Prompt version '{version}' not found",
+        )
+
+    if result["status"] == "activated":
+        log_event(
+            "prompt_activated",
+            name=SUPPORT_ASSISTANT_PROMPT_NAME,
+            from_version=result["from_version"],
+            to_version=version,
+            actor=x_actor,
+        )
+
+    return {"name": SUPPORT_ASSISTANT_PROMPT_NAME, "version": version, **result}
+
 
 @app.get("/providers")  # W5: { providers: [ { name, status } ] }
 async def providers():
@@ -197,25 +265,3 @@ async def providers():
 async def approvals():
     return {"todo": "pending HITL approvals"}
 
-
-# пише один рядок у requests. якщо лог впав — запит користувача все одно віддаємо.
-async def log_request(
-    request_id: uuid.UUID,
-    model: str,
-    latency_ms: int,
-    prompt_tokens: int,
-    completion_tokens: int,
-    cost_usd: Decimal | None,
-    http_status: int,
-) -> None:
-    try:
-        async with app.state.db.connection() as conn:
-            await conn.execute(
-                "INSERT INTO requests (request_id, model, latency_ms, "
-                "prompt_tokens, completion_tokens, cost_usd, status) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                (request_id, model, latency_ms,
-                 prompt_tokens, completion_tokens, cost_usd, str(http_status)),
-            )
-    except Exception as e:
-        log_event("log_request_failed", request_id=request_id, error=repr(e))  # не валимо запит через лог

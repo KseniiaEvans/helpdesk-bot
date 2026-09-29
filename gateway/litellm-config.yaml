@@ -56,6 +56,11 @@ model_list:
       api_key: os.environ/AZURE_API_KEY
       api_version: os.environ/AZURE_API_VERSION
 
+  - model_name: gemini-3.8-flash
+    litellm_params:
+      model: gemini-3.8-flash
+      api_key: os.environ/GEMINI_API_KEY
+
 litellm_settings:
   drop_params: true
   num_retries: 0   # збої віддаємо в сервіс (reliability — робота студента), не ретраїмо приховано

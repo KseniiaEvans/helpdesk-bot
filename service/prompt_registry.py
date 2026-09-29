@@ -1,0 +1,86 @@
+from psycopg import AsyncConnection
+from psycopg.rows import dict_row
+
+import uuid
+from decimal import Decimal
+import os
+from logger import log_event
+
+FALLBACK_VERSION = os.getenv("FALLBACK_VERSION", "none")
+FALLBACK_PROMPT_BODY = os.getenv(
+    "FALLBACK_PROMPT_BODY",
+    "You are a helpful assistant. Answer the user's question briefly and accurately. "
+    "If you don't know the answer, say so."
+)
+
+
+async def get_active_prompt(conn: AsyncConnection, name: str) -> dict:
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            """
+            SELECT name, version, body
+            FROM prompts
+            WHERE name = %s AND active
+            LIMIT 1
+            """,
+            (name,),
+        )
+        row = await cur.fetchone()
+
+    if row is None:
+        log_event("active_prompt_missing", prompt_name=name)
+        return {
+            "name": name,
+            "version": FALLBACK_VERSION,
+            "body": FALLBACK_PROMPT_BODY,
+        }
+    return row
+
+
+async def promote_prompt(
+    conn: AsyncConnection, name: str, version: str, actor: str | None = None
+) -> dict:
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT status, from_version FROM promote_prompt(%s, %s, %s)",
+            (name, version, actor),
+        )
+        return await cur.fetchone()
+
+
+async def get_prompts(conn: AsyncConnection) -> list[dict]:
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            """
+            SELECT name, version, active
+            FROM prompts
+            ORDER BY name, created_at DESC
+            """
+        )
+        return await cur.fetchall()
+
+
+# пише один рядок у requests. якщо лог впав — запит користувача все одно віддаємо.
+async def log_request(
+    conn: AsyncConnection,
+    request_id: uuid.UUID,
+    model: str,
+    prompt_version: str,
+    latency_ms: int,
+    finish_reason: str | None,
+    prompt_tokens: int,
+    completion_tokens: int,
+    cost_usd: Decimal | None,
+    http_status: int,
+) -> None:
+    try:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "INSERT INTO requests (request_id, model, prompt_version, latency_ms, finish_reason,"
+                "prompt_tokens, completion_tokens, cost_usd, status) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (request_id, model, prompt_version, latency_ms, finish_reason,
+                 prompt_tokens, completion_tokens, cost_usd, str(http_status)),
+            )
+    except Exception as e:
+        log_event("log_request_failed", request_id=request_id, error=repr(e))  # не валимо запит через лог
