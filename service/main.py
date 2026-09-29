@@ -20,6 +20,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from logger import log_event
 import prompt_registry as registry
 
 # ---------------------------------------------------------------------------
@@ -29,14 +30,6 @@ GATEWAY = os.getenv("GATEWAY_URL", "http://gateway:4000")
 DB_CONN = os.getenv("DB_CONN", "host=postgres dbname=llmops user=llmops password=llmops")
 DEFAULT_MODEL = os.getenv("MODEL", "mock")
 SUPPORT_ASSISTANT_PROMPT_NAME = os.getenv("SUPPORT_ASSISTANT_PROMPT_NAME", "support-system")
-
-# structured logging: один JSON-рядок на подію → `docker compose logs service | jq`
-logging.basicConfig(level=logging.INFO, format="%(message)s")
-logger = logging.getLogger("service")
-
-
-def log_event(event: str, **fields) -> None:
-    logger.info(json.dumps({"event": event, **fields}, default=str))
 
 
 # ---------------------------------------------------------------------------
@@ -125,12 +118,6 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     async with app.state.db.connection() as conn: 
         prompt = await registry.get_active_prompt(conn, SUPPORT_ASSISTANT_PROMPT_NAME)
 
-    if prompt is None:
-        log_event("prompt_missing", request_id=request_id, prompt_name=SUPPORT_ASSISTANT_PROMPT_NAME)
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"no active or fallback prompt '{SUPPORT_ASSISTANT_PROMPT_NAME}'",
-        )
 
     prompt_version = prompt["version"]
     system_prompt = prompt["body"]
@@ -152,6 +139,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     tool_call = None
     error = None
     error_type = None
+    finish_reason = None
     prompt_tokens = 0
     completion_tokens = 0
     http_status = 0  # 0 = відповіді не було
@@ -182,6 +170,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         # мережа/gateway недоступні або відповідь не розпарсилась (status лишиться 0/5xx).
         # TODO(student, W4): тут краще graceful degradation
         error = repr(e)
+        log_event('llm_request_error', request_id=request_id, error=error)
         answer = "Сервіс тимчасово недоступний."
 
     latency_ms = int((time.perf_counter() - started_at) * 1000)
@@ -203,10 +192,11 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         error_type=error_type,
         error=error,
     )
-    await log_request(
-        request_id, model, prompt_version, latency_ms, finish_reason,
-        prompt_tokens, completion_tokens, cost_usd, http_status,
-    )
+    async with app.state.db.connection() as conn:
+        await registry.log_request(
+            conn, request_id, model, prompt_version, latency_ms, finish_reason,
+            prompt_tokens, completion_tokens, cost_usd, http_status,
+        )
 
     return ChatOut(
         request_id=request_id,
@@ -275,30 +265,3 @@ async def providers():
 async def approvals():
     return {"todo": "pending HITL approvals"}
 
-
-# ---------------------------------------------------------------------------
-# helpers
-# ---------------------------------------------------------------------------
-# пише один рядок у requests. якщо лог впав — запит користувача все одно віддаємо.
-async def log_request(
-    request_id: uuid.UUID,
-    model: str,
-    prompt_version: str,
-    latency_ms: int,
-    finish_reason: str,
-    prompt_tokens: int,
-    completion_tokens: int,
-    cost_usd: Decimal | None,
-    http_status: int,
-) -> None:
-    try:
-        async with app.state.db.connection() as conn:
-            await conn.execute(
-                "INSERT INTO requests (request_id, model, prompt_version, latency_ms, finish_reason,"
-                "prompt_tokens, completion_tokens, cost_usd, status) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (request_id, model, prompt_version, latency_ms, finish_reason,
-                 prompt_tokens, completion_tokens, cost_usd, str(http_status)),
-            )
-    except Exception as e:
-        log_event("log_request_failed", request_id=request_id, error=repr(e))  # не валимо запит через лог

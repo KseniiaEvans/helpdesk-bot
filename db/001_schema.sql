@@ -37,3 +37,7 @@ CREATE TABLE prompt_activations (
 
 CREATE INDEX IF NOT EXISTS idx_requests_created_at ON requests (created_at);
 CREATE INDEX IF NOT EXISTS idx_requests_model ON requests (model);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_prompts_one_active
+    ON prompts (name)
+    WHERE active;
