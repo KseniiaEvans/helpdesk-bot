@@ -20,6 +20,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from router import route
+
 from logger import log_event
 import prompt_registry as registry
 
@@ -30,7 +32,6 @@ GATEWAY = os.getenv("GATEWAY_URL", "http://gateway:4000")
 DB_CONN = os.getenv("DB_CONN", "host=postgres dbname=llmops user=llmops password=llmops")
 DEFAULT_MODEL = os.getenv("MODEL", "mock")
 SUPPORT_ASSISTANT_PROMPT_NAME = os.getenv("SUPPORT_ASSISTANT_PROMPT_NAME", "support-system")
-
 
 # ---------------------------------------------------------------------------
 # app + lifespan — спільні ресурси на весь сервіс
@@ -112,7 +113,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     # TODO(student, W4)
 
     # routing (W2): поки одна модель, а треба обирати за задачею
-    model = DEFAULT_MODEL  # TODO(student, W2)
+    decision = route(body.message, DEFAULT_MODEL)
 
     # промпт (W1): активна версія з реєстру (таблиця prompts)
     async with app.state.db.connection() as conn: 
@@ -128,7 +129,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     # fallback (W4): якщо тут 429/5xx — піти на іншого провайдера. поки один виклик.
     # TODO(student, W4)
     payload = {
-        "model": model,
+        "model": decision.model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": body.message},
@@ -140,6 +141,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     error = None
     error_type = None
     finish_reason = None
+    resolved_model = None
     prompt_tokens = 0
     completion_tokens = 0
     http_status = 0  # 0 = відповіді не було
@@ -155,6 +157,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         message = data["choices"][0]["message"]
         finish_reason = data["choices"][0].get("finish_reason")
         answer = message.get("content") or ""
+        resolved_model = data.get("model")
 
         # tools + HITL (W3/W4): якщо модель попросила інструмент — виконати;
         # перед незворотною дією (створити тікет) спитати людину. поки лише читаємо назву.
@@ -182,7 +185,11 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     log_event(
         "llm_request",
         request_id=request_id,
-        model=model,
+        model=decision.model,
+        resolved_model=resolved_model, #TO DO: change field names `model` and `resolved_model`
+        tier=decision.tier.value,
+        route_reason=decision.reason,
+        intent=decision.intent,
         prompt_version=prompt_version,
         finish_reason=finish_reason,
         status=http_status,
@@ -194,8 +201,12 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     )
     async with app.state.db.connection() as conn:
         await registry.log_request(
-            conn, request_id, model, prompt_version, latency_ms, finish_reason,
+            conn, request_id, decision.model, prompt_version, latency_ms, finish_reason,
             prompt_tokens, completion_tokens, cost_usd, http_status,
+            tier=decision.tier.value,
+            route_reason=decision.reason,
+            intent=decision.intent,
+            resolved_model=resolved_model,
         )
 
     return ChatOut(

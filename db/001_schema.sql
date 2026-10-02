@@ -1,17 +1,21 @@
 -- Базова схема. Студент розширює під власні потреби.
 
 CREATE TABLE IF NOT EXISTS requests (
-    request_id      UUID PRIMARY KEY,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    model           TEXT NOT NULL,
-    provider        TEXT,
-    prompt_version  TEXT,
-    latency_ms      INTEGER,
-    finish_reason    TEXT,
-    prompt_tokens   INTEGER,
-    completion_tokens INTEGER,
-    cost_usd        NUMERIC(10, 6),
-    status          TEXT
+    request_id          UUID PRIMARY KEY,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    model               TEXT NOT NULL,
+    provider            TEXT,
+    prompt_version      TEXT,
+    latency_ms          INTEGER,
+    finish_reason       TEXT,
+    prompt_tokens       INTEGER,
+    completion_tokens   INTEGER,
+    cost_usd            NUMERIC(10, 6),
+    status              TEXT,
+    tier                TEXT,
+    route_reason        TEXT,
+    intent              TEXT,
+    resolved_model      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS prompts (
@@ -37,6 +41,7 @@ CREATE TABLE prompt_activations (
 
 CREATE INDEX IF NOT EXISTS idx_requests_created_at ON requests (created_at);
 CREATE INDEX IF NOT EXISTS idx_requests_model ON requests (model);
+CREATE INDEX IF NOT EXISTS idx_requests_tier ON requests (tier);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_prompts_one_active
     ON prompts (name)
