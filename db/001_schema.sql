@@ -1,7 +1,10 @@
 -- Базова схема. Студент розширює під власні потреби.
 
 CREATE TABLE IF NOT EXISTS requests (
-    request_id          UUID PRIMARY KEY,
+    request_id          UUID PRIMARY KEY, -- унікальний ідентифікатор запиту (розмови).
+    -- call_id             UUID NOT NULL, -- унікальний ідентифікатор виклику.
+    -- call_type           TEXT NOT NULL,
+    -- attempt_no          INTEGER NOT NULL,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     model               TEXT NOT NULL,
     provider            TEXT,
@@ -15,7 +18,19 @@ CREATE TABLE IF NOT EXISTS requests (
     tier                TEXT,
     route_reason        TEXT,
     intent              TEXT,
-    resolved_model      TEXT
+    resolved_model      TEXT,
+    budget_mode         TEXT DEFAULT 'normal',
+    budget_reason       TEXT
+);
+
+CREATE TABLE budget_alerts (
+  id         UUID PRIMARY KEY,
+  day        DATE NOT NULL,
+  threshold  NUMERIC(4,2) NOT NULL,
+  spent_usd  NUMERIC(10,6),
+  budget_usd NUMERIC(10,4),
+  created_at TIMESTAMPTZ DEFAULT now(),
+  UNIQUE (day, threshold)
 );
 
 CREATE TABLE IF NOT EXISTS prompts (

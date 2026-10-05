@@ -60,6 +60,22 @@ async def get_prompts(conn: AsyncConnection) -> list[dict]:
         return await cur.fetchall()
 
 
+async def get_cost_usd_today(conn: AsyncConnection) -> list[dict]:
+    async with conn.cursor(row_factory=dict_row) as cur:
+        today = await cur.execute(
+            """
+            SELECT SUM(cost_usd) AS cost_usd
+            FROM requests
+            WHERE CAST (created_at AS date) = CURRENT_DATE
+            """
+        )
+        row = await cur.fetchone()
+        if row["cost_usd"] is None:
+            log_event("cost_usd_today_missing")
+            return Decimal("0")
+        return row["cost_usd"]
+
+
 # пише один рядок у requests. якщо лог впав — запит користувача все одно віддаємо.
 async def log_request(
     conn: AsyncConnection,
