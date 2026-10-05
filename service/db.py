@@ -80,30 +80,32 @@ async def get_cost_usd_today(conn: AsyncConnection) -> list[dict]:
 async def log_request(
     conn: AsyncConnection,
     request_id: uuid.UUID,
-    model: str,
-    prompt_version: str,
-    latency_ms: int,
-    finish_reason: str | None,
-    prompt_tokens: int,
-    completion_tokens: int,
-    cost_usd: Decimal | None,
-    http_status: int,
     *,
+    model: str | None = None,
+    prompt_version: str | None = None,
+    latency_ms: int | None = None,
+    finish_reason: str | None = None,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    cost_usd: Decimal | None = None,
+    http_status: int | None = None,
     tier: str | None = None,
     route_reason: str | None = None,
     intent: str | None = None,
     resolved_model: str | None = None,
+    budget_mode: str | None = None,
+    budget_reason: str | None = None,
 ) -> None:
     try:
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 "INSERT INTO requests (request_id, model, prompt_version, latency_ms, finish_reason, "
                 "prompt_tokens, completion_tokens, cost_usd, status, "
-                "tier, route_reason, intent, resolved_model) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "tier, route_reason, intent, resolved_model, budget_mode, budget_reason) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (request_id, model, prompt_version, latency_ms, finish_reason,
-                 prompt_tokens, completion_tokens, cost_usd, str(http_status),
-                 tier, route_reason, intent, resolved_model),
+                 prompt_tokens, completion_tokens, cost_usd, str(http_status) if http_status is not None else None,
+                 tier, route_reason, intent, resolved_model, budget_mode, budget_reason),
             )
     except Exception as e:
         log_event("log_request_failed", request_id=request_id, error=repr(e))  # не валимо запит через лог

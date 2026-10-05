@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS requests (
     -- call_type           TEXT NOT NULL,
     -- attempt_no          INTEGER NOT NULL,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
-    model               TEXT NOT NULL,
+    model               TEXT,
     provider            TEXT,
     prompt_version      TEXT,
     latency_ms          INTEGER,
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS requests (
 );
 
 CREATE TABLE budget_alerts (
-  id         UUID PRIMARY KEY,
+  id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   day        DATE NOT NULL,
   threshold  NUMERIC(4,2) NOT NULL,
   spent_usd  NUMERIC(10,6),
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS prompts (
 );
 
 CREATE TABLE prompt_activations (
-    id           BIGSERIAL PRIMARY KEY,
+    id           BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name         TEXT NOT NULL,
     from_version TEXT,
     to_version   TEXT NOT NULL,

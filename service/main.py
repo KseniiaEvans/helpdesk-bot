@@ -40,7 +40,7 @@ CHEAP_MODEL_DEFAULT = "mock-mini"
 DAILY_BUDGET_USD = 5.0
 BUDGET_SOFT_RATIO = 0.8
 BUDGET_HARD_RATIO = 1.0
-FALLBACK_BUDGET_ANSWER = 'Budget limit reached. Please try again later.'
+FALLBACK_BUDGET_ANSWER = 'Ліміт досягнуто. Спробуйте пізніше.'
 # ---------------------------------------------------------------------------
 # app + lifespan — спільні ресурси на весь сервіс
 # ---------------------------------------------------------------------------
@@ -99,8 +99,8 @@ class ChatOut(BaseModel):
     request_id: uuid.UUID
     content: str
     tool: str | None = None
-    latency_ms: int
-    prompt_version: str
+    latency_ms: int | None = None
+    prompt_version: str | None = None
 
 
 class PromptOut(BaseModel):
@@ -122,30 +122,39 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
    # budget decision
     try:
         budget = await app.state.budget.decide()
+        log_event("budget_check", request_id=request_id, budget_mode=budget.mode,
+                  spent_usd=budget.spent_usd, budget_reason=budget.reason)
     except Exception as e:
-        # fail-open: збій обліку бюджету не повинен класти чат
         log_event("budget_check_failed", request_id=request_id, error=repr(e))
         budget = BudgetDecision(BudgetMode.NORMAL, 0.0, DAILY_BUDGET_USD, 0.0, "budget check failed")
 
     if budget.mode is BudgetMode.HARD_STOP:
         latency_ms = int((time.perf_counter() - started_at) * 1000)
-        await log_event("budget_hard_stop", request_id=request_id, model=None,
+        log_event("budget_hard_stop", request_id=request_id, model=None,
                         spent_usd=budget.spent_usd, budget_mode=budget.mode,
                         budget_reason=budget.reason)
+
+        async with app.state.db.connection() as conn: 
+            await db.log_request(
+                conn, request_id, model=None, prompt_version=None,
+                latency_ms=latency_ms, prompt_tokens=0, completion_tokens=0, 
+                cost_usd=Decimal("0"), http_status=200, route_reason="budget_hard_stop",
+                budget_mode=budget.mode, budget_reason=budget.reason,
+            )
         return ChatOut(request_id=request_id, content=FALLBACK_BUDGET_ANSWER, tool=None,
                        latency_ms=latency_ms, prompt_version=None)
 
-    # routing decision
+    
     route_decision = route(body.message, budget_mode=budget.mode, default_model=DEFAULT_MODEL)
-
-    # guardrails (W4): тут перевірити вхід на PII / інʼєкції. поки нічого.
-    # TODO(student, W4)
 
     async with app.state.db.connection() as conn: 
         prompt = await db.get_active_prompt(conn, SUPPORT_ASSISTANT_PROMPT_NAME)
 
     prompt_version = prompt["version"]
     system_prompt = prompt["body"]
+    
+    # guardrails (W4): тут перевірити вхід на PII / інʼєкції. поки нічого.
+    # TODO(student, W4)
 
     # cache (W3): перед викликом глянути в Redis — раптом вже відповідали
     # TODO(student, W3)
@@ -219,6 +228,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         status=http_status,
         latency_ms=latency_ms,
         cost_usd=cost_usd,
+        budget_mode=budget.mode,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         error_type=error_type,
@@ -226,14 +236,22 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     )
     async with app.state.db.connection() as conn:
         await db.log_request(
-            conn, request_id, route_decision.model, prompt_version, latency_ms, finish_reason,
-            prompt_tokens, completion_tokens, cost_usd, http_status,
-            tier=route_decision.tier.value,
+            conn, request_id,
+            model=route_decision.model, 
+            prompt_version=prompt_version,
+            latency_ms=latency_ms, 
+            finish_reason=finish_reason,
+            prompt_tokens=prompt_tokens, 
+            completion_tokens=completion_tokens,
+            cost_usd=cost_usd, 
+            http_status=http_status,
+            tier=route_decision.tier.value, 
             route_reason=route_decision.reason,
-            intent=route_decision.intent,
+            intent=route_decision.intent, 
             resolved_model=resolved_model,
+            budget_mode=budget.mode,
+            budget_reason=budget.reason,
         )
-
     return ChatOut(
         request_id=request_id,
         content=answer,
@@ -302,4 +320,3 @@ async def providers():
 @app.get("/approvals")  # W4: { pending: [ { id, action } ] }
 async def approvals():
     return {"todo": "pending HITL approvals"}
-
