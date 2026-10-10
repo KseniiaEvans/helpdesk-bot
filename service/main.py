@@ -20,8 +20,13 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
+from router import route, BudgetMode
+
 from logger import log_event
-import prompt_registry as registry
+import db as db
+from pricing import calc_cost
+from budget import BudgetPolicy, BudgetDecision
+
 
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
@@ -31,7 +36,11 @@ DB_CONN = os.getenv("DB_CONN", "host=postgres dbname=llmops user=llmops password
 DEFAULT_MODEL = os.getenv("MODEL", "mock")
 SUPPORT_ASSISTANT_PROMPT_NAME = os.getenv("SUPPORT_ASSISTANT_PROMPT_NAME", "support-system")
 
-
+CHEAP_MODEL_DEFAULT = "mock-mini"
+DAILY_BUDGET_USD = 5.0
+BUDGET_SOFT_RATIO = 0.8
+BUDGET_HARD_RATIO = 1.0
+FALLBACK_BUDGET_ANSWER = 'Ліміт досягнуто. Спробуйте пізніше.'
 # ---------------------------------------------------------------------------
 # app + lifespan — спільні ресурси на весь сервіс
 # ---------------------------------------------------------------------------
@@ -41,6 +50,8 @@ async def lifespan(app: FastAPI):
     app.state.db = AsyncConnectionPool(
         DB_CONN, min_size=1, max_size=10, open=False, kwargs={"row_factory": dict_row}
     )
+    app.state.budget = BudgetPolicy(app.state.db, budget_usd=DAILY_BUDGET_USD,
+                                soft=BUDGET_SOFT_RATIO, hard=BUDGET_HARD_RATIO)
     await app.state.db.open()
     yield
     await app.state.db.close()
@@ -88,8 +99,8 @@ class ChatOut(BaseModel):
     request_id: uuid.UUID
     content: str
     tool: str | None = None
-    latency_ms: int
-    prompt_version: str
+    latency_ms: int | None = None
+    prompt_version: str | None = None
 
 
 class PromptOut(BaseModel):
@@ -108,27 +119,51 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     response.headers["X-Request-ID"] = str(request_id)
     started_at = time.perf_counter()
 
-    # guardrails (W4): тут перевірити вхід на PII / інʼєкції. поки нічого.
-    # TODO(student, W4)
+   # budget decision
+    try:
+        budget = await app.state.budget.decide()
+        log_event("budget_check", request_id=request_id, budget_mode=budget.mode,
+                  spent_usd=budget.spent_usd, budget_reason=budget.reason)
+    except Exception as e:
+        log_event("budget_check_failed", request_id=request_id, error=repr(e))
+        budget = BudgetDecision(BudgetMode.NORMAL, 0.0, DAILY_BUDGET_USD, 0.0, "budget check failed")
 
-    # routing (W2): поки одна модель, а треба обирати за задачею
-    model = DEFAULT_MODEL  # TODO(student, W2)
+    if budget.mode is BudgetMode.HARD_STOP:
+        latency_ms = int((time.perf_counter() - started_at) * 1000)
+        log_event("budget_hard_stop", request_id=request_id, model=None,
+                        spent_usd=budget.spent_usd, budget_mode=budget.mode,
+                        budget_reason=budget.reason)
 
-    # промпт (W1): активна версія з реєстру (таблиця prompts)
+        async with app.state.db.connection() as conn: 
+            await db.log_request(
+                conn, request_id, model=None, prompt_version=None,
+                latency_ms=latency_ms, prompt_tokens=0, completion_tokens=0, 
+                cost_usd=Decimal("0"), http_status=200, route_reason="budget_hard_stop",
+                budget_mode=budget.mode, budget_reason=budget.reason,
+            )
+        return ChatOut(request_id=request_id, content=FALLBACK_BUDGET_ANSWER, tool=None,
+                       latency_ms=latency_ms, prompt_version=None)
+
+    
+    route_decision = route(body.message, budget_mode=budget.mode, default_model=DEFAULT_MODEL)
+
     async with app.state.db.connection() as conn: 
-        prompt = await registry.get_active_prompt(conn, SUPPORT_ASSISTANT_PROMPT_NAME)
-
+        prompt = await db.get_active_prompt(conn, SUPPORT_ASSISTANT_PROMPT_NAME)
 
     prompt_version = prompt["version"]
     system_prompt = prompt["body"]
+    
+    # guardrails (W4): тут перевірити вхід на PII / інʼєкції. поки нічого.
+    # TODO(student, W4)
 
     # cache (W3): перед викликом глянути в Redis — раптом вже відповідали
     # TODO(student, W3)
 
     # fallback (W4): якщо тут 429/5xx — піти на іншого провайдера. поки один виклик.
     # TODO(student, W4)
+
     payload = {
-        "model": model,
+        "model": route_decision.model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": body.message},
@@ -140,6 +175,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     error = None
     error_type = None
     finish_reason = None
+    resolved_model = None
     prompt_tokens = 0
     completion_tokens = 0
     http_status = 0  # 0 = відповіді не було
@@ -152,9 +188,10 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         http_status = response.status_code
         data = response.json()
 
-        message = data["choices"][0]["message"]
+        message = data["choices"][0].get("message")
         finish_reason = data["choices"][0].get("finish_reason")
         answer = message.get("content") or ""
+        resolved_model = data.get("model")
 
         # tools + HITL (W3/W4): якщо модель попросила інструмент — виконати;
         # перед незворотною дією (створити тікет) спитати людину. поки лише читаємо назву.
@@ -175,29 +212,46 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 
     latency_ms = int((time.perf_counter() - started_at) * 1000)
 
-    # cost (W2): порахувати tokens * ціна і покласти в cost_usd
-    cost_usd: Decimal | None = None  # TODO(student, W2)
+    cost_usd = calc_cost(route_decision.model, prompt_tokens, completion_tokens)
 
     # лог кожного запиту: stdout (JSON) + рядок у requests — з цього живе observability (W1) і cost (W2)
     log_event(
         "llm_request",
         request_id=request_id,
-        model=model,
+        model=route_decision.model,
+        resolved_model=resolved_model, #TO DO: change field names `model` and `resolved_model`
+        tier=route_decision.tier.value,
+        route_reason=route_decision.reason,
+        intent=route_decision.intent,
         prompt_version=prompt_version,
         finish_reason=finish_reason,
         status=http_status,
         latency_ms=latency_ms,
+        cost_usd=cost_usd,
+        budget_mode=budget.mode,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         error_type=error_type,
         error=error,
     )
     async with app.state.db.connection() as conn:
-        await registry.log_request(
-            conn, request_id, model, prompt_version, latency_ms, finish_reason,
-            prompt_tokens, completion_tokens, cost_usd, http_status,
+        await db.log_request(
+            conn, request_id,
+            model=route_decision.model, 
+            prompt_version=prompt_version,
+            latency_ms=latency_ms, 
+            finish_reason=finish_reason,
+            prompt_tokens=prompt_tokens, 
+            completion_tokens=completion_tokens,
+            cost_usd=cost_usd, 
+            http_status=http_status,
+            tier=route_decision.tier.value, 
+            route_reason=route_decision.reason,
+            intent=route_decision.intent, 
+            resolved_model=resolved_model,
+            budget_mode=budget.mode,
+            budget_reason=budget.reason,
         )
-
     return ChatOut(
         request_id=request_id,
         content=answer,
@@ -217,15 +271,17 @@ async def observability():
     return {"todo": "aggregate from requests table"}
 
 
-@app.get("/cost")  # W2/W5: { today_usd, budget_usd }
+@app.get("/cost") # W2/W5: { today_usd, budget_usd }
 async def cost():
-    return {"todo": "sum cost_usd for today + budget"}
+    async with app.state.db.connection() as conn:
+        today = await db.get_cost_usd_today(conn)
+    return {"today_usd": round(float(today), 4), "budget_usd": DAILY_BUDGET_USD}
 
 
 @app.get("/prompts", response_model=list[PromptOut])  # W1/W2: [ { name, version, active } ]
 async def list_prompts():
     async with app.state.db.connection() as conn:
-        return await registry.get_prompts(conn)
+        return await db.get_prompts(conn)
 
 
 @app.post("/prompts/{version}/activate")
@@ -234,7 +290,7 @@ async def activate_prompt(
     x_actor: str | None = Header(default=None),
 ):
     async with app.state.db.connection() as conn:
-        result = await registry.promote_prompt(
+        result = await db.promote_prompt(
             conn, SUPPORT_ASSISTANT_PROMPT_NAME, version, x_actor
         )
 
@@ -264,4 +320,3 @@ async def providers():
 @app.get("/approvals")  # W4: { pending: [ { id, action } ] }
 async def approvals():
     return {"todo": "pending HITL approvals"}
-
