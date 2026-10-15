@@ -41,6 +41,7 @@ DAILY_BUDGET_USD = 5.0
 BUDGET_SOFT_RATIO = 0.8
 BUDGET_HARD_RATIO = 1.0
 FALLBACK_BUDGET_ANSWER = 'Ліміт досягнуто. Спробуйте пізніше.'
+HANDOFF_ANSWER = 'Підключаємо оператора.'
 # ---------------------------------------------------------------------------
 # app + lifespan — спільні ресурси на весь сервіс
 # ---------------------------------------------------------------------------
@@ -138,12 +139,12 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
             await db.log_request(
                 conn, request_id, model=None, prompt_version=None,
                 latency_ms=latency_ms, prompt_tokens=0, completion_tokens=0, 
-                cost_usd=Decimal("0"), http_status=200, route_reason="budget_hard_stop",
+                cost_usd=None, http_status=200, route_reason="budget_hard_stop",
                 budget_mode=budget.mode, budget_reason=budget.reason,
             )
         return ChatOut(request_id=request_id, content=FALLBACK_BUDGET_ANSWER, tool=None,
                        latency_ms=latency_ms, prompt_version=None)
-
+    #
     
     route_decision = route(body.message, budget_mode=budget.mode, default_model=DEFAULT_MODEL)
 
@@ -176,8 +177,8 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     error_type = None
     finish_reason = None
     resolved_model = None
-    prompt_tokens = 0
-    completion_tokens = 0
+    prompt_tokens = None
+    completion_tokens = None
     http_status = 0  # 0 = відповіді не було
     try:
         response = await app.state.http.post(
@@ -214,7 +215,6 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 
     cost_usd = calc_cost(route_decision.model, prompt_tokens, completion_tokens)
 
-    # лог кожного запиту: stdout (JSON) + рядок у requests — з цього живе observability (W1) і cost (W2)
     log_event(
         "llm_request",
         request_id=request_id,
@@ -261,7 +261,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     )
 
 
-@app.get("/health")  # ліфнес, не для консолі
+@app.get("/health")
 async def health():
     return {"status": "ok"}
 
@@ -278,7 +278,7 @@ async def cost():
     return {"today_usd": round(float(today), 4), "budget_usd": DAILY_BUDGET_USD}
 
 
-@app.get("/prompts", response_model=list[PromptOut])  # W1/W2: [ { name, version, active } ]
+@app.get("/prompts", response_model=list[PromptOut])
 async def list_prompts():
     async with app.state.db.connection() as conn:
         return await db.get_prompts(conn)
