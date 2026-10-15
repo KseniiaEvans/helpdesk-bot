@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS requests (
     intent              TEXT,
     resolved_model      TEXT,
     budget_mode         TEXT DEFAULT 'normal',
-    budget_reason       TEXT
+    budget_reason       TEXT,
+    cache_status        TEXT CHECK (cache_status IN ('hit', 'miss'))
 );
 
 CREATE TABLE budget_alerts (

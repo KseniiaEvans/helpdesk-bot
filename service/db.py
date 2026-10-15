@@ -95,17 +95,18 @@ async def log_request(
     resolved_model: str | None = None,
     budget_mode: str | None = None,
     budget_reason: str | None = None,
+    cache_status: str | None = None,
 ) -> None:
     try:
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 "INSERT INTO requests (request_id, model, prompt_version, latency_ms, finish_reason, "
                 "prompt_tokens, completion_tokens, cost_usd, status, "
-                "tier, route_reason, intent, resolved_model, budget_mode, budget_reason) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "tier, route_reason, intent, resolved_model, budget_mode, budget_reason, cache_status) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (request_id, model, prompt_version, latency_ms, finish_reason,
                  prompt_tokens, completion_tokens, cost_usd, str(http_status) if http_status is not None else None,
-                 tier, route_reason, intent, resolved_model, budget_mode, budget_reason),
+                 tier, route_reason, intent, resolved_model, budget_mode, budget_reason, cache_status),
             )
     except Exception as e:
         log_event("log_request_failed", request_id=request_id, error=repr(e))  # не валимо запит через лог

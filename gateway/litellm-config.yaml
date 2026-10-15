@@ -61,6 +61,16 @@ model_list:
       model: gemini/gemini-3.8-flash
       api_key: os.environ/GEMINI_API_KEY
 
+  - model_name: gemini-embedding
+    litellm_params:
+      model: gemini/gemini-embedding-001
+      api_key: os.environ/GEMINI_API_KEY
+
+  - model_name: granite-embedding
+    litellm_params:
+      model: ollama/granite-embedding:278m
+      api_base: http://ollama:11434
+
 litellm_settings:
   drop_params: true
   num_retries: 0   # збої віддаємо в сервіс (reliability — робота студента), не ретраїмо приховано

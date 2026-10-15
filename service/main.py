@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
+from redis.asyncio import Redis
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request, Response, status
@@ -20,18 +21,19 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from router import route, BudgetMode
-
-from logger import log_event
 import db as db
+from router import route, BudgetMode
+from logger import log_event
 from pricing import calc_cost
 from budget import BudgetPolicy, BudgetDecision
-
+from cache import cache_key, cache_get, cache_set, cache_count
 
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
 # ---------------------------------------------------------------------------
 GATEWAY = os.getenv("GATEWAY_URL", "http://gateway:4000")
+REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
+
 DB_CONN = os.getenv("DB_CONN", "host=postgres dbname=llmops user=llmops password=llmops")
 DEFAULT_MODEL = os.getenv("MODEL", "mock")
 SUPPORT_ASSISTANT_PROMPT_NAME = os.getenv("SUPPORT_ASSISTANT_PROMPT_NAME", "support-system")
@@ -42,6 +44,10 @@ BUDGET_SOFT_RATIO = 0.8
 BUDGET_HARD_RATIO = 1.0
 FALLBACK_BUDGET_ANSWER = 'Ліміт досягнуто. Спробуйте пізніше.'
 HANDOFF_ANSWER = 'Підключаємо оператора.'
+
+CACHE_TTL_S = int(os.getenv("CACHE_TTL_S", str(24 * 3600)))
+if CACHE_TTL_S <= 0:
+    raise RuntimeError(f"CACHE_TTL_S must be > 0, got {CACHE_TTL_S}")
 # ---------------------------------------------------------------------------
 # app + lifespan — спільні ресурси на весь сервіс
 # ---------------------------------------------------------------------------
@@ -53,8 +59,17 @@ async def lifespan(app: FastAPI):
     )
     app.state.budget = BudgetPolicy(app.state.db, budget_usd=DAILY_BUDGET_USD,
                                 soft=BUDGET_SOFT_RATIO, hard=BUDGET_HARD_RATIO)
+    app.state.redis = Redis.from_url(REDIS_URL, decode_responses=True)
     await app.state.db.open()
+
+    try:
+        await app.state.redis.ping()
+        log_event("redis_connected")
+    except Exception as e:
+        log_event("redis_unavailable", error=repr(e))
+
     yield
+    await app.state.redis.aclose()
     await app.state.db.close()
     await app.state.http.aclose()
 
@@ -157,8 +172,39 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     # guardrails (W4): тут перевірити вхід на PII / інʼєкції. поки нічого.
     # TODO(student, W4)
 
-    # cache (W3): перед викликом глянути в Redis — раптом вже відповідали
-    # TODO(student, W3)
+    # cache (W3): перед викликом моделі шукаємо готову відповідь
+    key = cache_key(route_decision.model, system_prompt, body.message)
+    cached_answer = await cache_get(app.state.redis, key)
+
+    if cached_answer is not None:
+        # HIT: модель не викликаємо → 0 токенів і 0 вартості
+        await cache_count(app.state.redis, "hits")
+        latency_ms = int((time.perf_counter() - started_at) * 1000)
+        log_event("cache_hit", request_id=request_id, model=route_decision.model,
+                  prompt_version=prompt_version, latency_ms=latency_ms)
+        async with app.state.db.connection() as conn:
+            await db.log_request(
+                conn, request_id,
+                model=route_decision.model,
+                prompt_version=prompt_version,
+                latency_ms=latency_ms,
+                prompt_tokens=0,
+                completion_tokens=0,
+                cost_usd=Decimal("0"),
+                http_status=200,
+                tier=route_decision.tier.value,
+                route_reason=route_decision.reason,
+                intent=route_decision.intent,
+                budget_mode=budget.mode,
+                budget_reason=budget.reason,
+                cache_status="hit"
+            )
+        return ChatOut(request_id=request_id, content=cached_answer, tool=None,
+                       latency_ms=latency_ms, prompt_version=prompt_version)
+
+    # MISS: далі звичайний виклик моделі
+    await cache_count(app.state.redis, "misses")
+
 
     # fallback (W4): якщо тут 429/5xx — піти на іншого провайдера. поки один виклик.
     # TODO(student, W4)
@@ -186,7 +232,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
             json=payload,
             headers={"X-Request-ID": str(request_id)},  # наскрізний ID до gateway
         )
-        http_status = response.status_code
+        
         data = response.json()
 
         message = data["choices"][0].get("message")
@@ -204,12 +250,18 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         usage = data["usage"]
         prompt_tokens = int(usage["prompt_tokens"])
         completion_tokens = int(usage["completion_tokens"])
+        http_status = response.status_code
     except Exception as e:
         # мережа/gateway недоступні або відповідь не розпарсилась (status лишиться 0/5xx).
         # TODO(student, W4): тут краще graceful degradation
         error = repr(e)
         log_event('llm_request_error', request_id=request_id, error=error)
         answer = "Сервіс тимчасово недоступний."
+
+    # кешуємо лише чисту успішну відповідь:
+    if error is None and http_status == 200 and tool_call is None \
+            and finish_reason == "stop" and answer:
+        await cache_set(app.state.redis, key, answer, CACHE_TTL_S)
 
     latency_ms = int((time.perf_counter() - started_at) * 1000)
 
@@ -251,6 +303,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
             resolved_model=resolved_model,
             budget_mode=budget.mode,
             budget_reason=budget.reason,
+            cache_status="miss"
         )
     return ChatOut(
         request_id=request_id,
