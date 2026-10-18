@@ -270,7 +270,7 @@ Eval прогоняє кейси з `golden.jsonl` через сервіс і р
 порти й корпоративний проксі):
 
 ```bash
-docker run --rm --network <project>_default \
+docker run --rm --network helpdesk-bot_default \
   -e SERVICE_URL=http://service:8080 -e PYTHONUTF8=1 \
   -v "$(pwd)/evals:/e:ro" python:3.12-slim \
   python /e/run.py --dataset /e/golden.jsonl --threshold 5

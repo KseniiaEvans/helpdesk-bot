@@ -72,6 +72,7 @@ interface Msg {
 })
 export class ChatComponent {
   messages: Msg[] = [{ role: 'bot', text: 'Вітаю! Чим можу допомогти?' }];
+  conversationId = crypto.randomUUID();
   draft = '';
   busy = false;
 
@@ -84,7 +85,7 @@ export class ChatComponent {
     this.messages.push({ role: 'user', text });
     this.draft = '';
     this.busy = true;
-    this.http.post<{ content: string; latency_ms: number; tool: string | null }>('/api/chat', { message: text }).subscribe({
+    this.http.post<{ content: string; latency_ms: number; tool: string | null }>('/api/chat', { message: text, conversation_id: this.conversationId, }).subscribe({
       next: (r) => {
         this.messages.push({ role: 'bot', text: r.content, latency: r.latency_ms, tool: r.tool });
         this.busy = false;

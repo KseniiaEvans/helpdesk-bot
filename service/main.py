@@ -27,6 +27,7 @@ from logger import log_event
 from pricing import calc_cost
 from budget import BudgetPolicy, BudgetDecision
 from cache import cache_key, cache_get, cache_set, cache_count
+from tools import run_tool, action_key
 
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
@@ -109,7 +110,7 @@ async def db_error_handler(request: Request, exc: psycopg.Error):
 # ---------------------------------------------------------------------------
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
-
+    conversation_id: uuid.UUID | None = None
 
 class ChatOut(BaseModel):
     request_id: uuid.UUID
@@ -219,6 +220,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 
     answer = ""
     tool_call = None
+    tool_args = {}
     error = None
     error_type = None
     finish_reason = None
@@ -233,6 +235,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
             headers={"X-Request-ID": str(request_id)},  # наскрізний ID до gateway
         )
         
+        http_status = response.status_code
         data = response.json()
 
         message = data["choices"][0].get("message")
@@ -245,18 +248,34 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         # TODO(student, W3/W4)
         tools = message.get("tool_calls")
         if isinstance(tools, list) and tools and isinstance(tools[0], dict):
-            tool_call = (tools[0].get("function") or {}).get("name")
+            fn = tools[0].get("function") or {}
+            tool_call = fn.get("name")
+            tool_args = json.loads(fn.get("arguments") or "{}")
+
+
 
         usage = data["usage"]
         prompt_tokens = int(usage["prompt_tokens"])
         completion_tokens = int(usage["completion_tokens"])
-        http_status = response.status_code
     except Exception as e:
         # мережа/gateway недоступні або відповідь не розпарсилась (status лишиться 0/5xx).
         # TODO(student, W4): тут краще graceful degradation
         error = repr(e)
         log_event('llm_request_error', request_id=request_id, error=error)
         answer = "Сервіс тимчасово недоступний."
+
+    # tools (W3): модель попросила інструмент → виконуємо і підклеюємо результат
+    if error is None and tool_call is not None:
+        idem_key = (action_key(body.conversation_id, tool_call, tool_args)
+            if body.conversation_id else str(request_id))
+        tool_result, timed_out = await run_tool(
+            tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
+        log_event("tool_executed", 
+            request_id=request_id, tool=tool_call, known=tool_result is not None or timed_out, timed_out=timed_out)
+        if timed_out:
+            answer += " (не вдалося перевірити статус, спробуйте пізніше)"
+        elif tool_result is not None:
+            answer += f" ({tool_result})"
 
     # кешуємо лише чисту успішну відповідь:
     if error is None and http_status == 200 and tool_call is None \
