@@ -11,11 +11,10 @@ services:
       - GATEWAY_URL=http://gateway:4000
       - DB_CONN=host=postgres dbname=llmops user=llmops password=llmops
       - MODEL=${MODEL:-mock}
-      - CACHE_BACKEND=${CACHE_BACKEND:-memory}   # memory | redis
       - CACHE_TTL_S=${CACHE_TTL_S:-86400}
       - REDIS_URL=redis://redis:6379/0
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-}   # порожньо = semantic cache вимкнено
-    depends_on: [gateway, postgres]
+    depends_on: [gateway, postgres, redis]
 
   gateway:
     # nightly-тег рухомий — пінимо перевірений digest, щоб у всіх студентів був той самий gateway
@@ -49,10 +48,8 @@ services:
       - ./db/003_seed.sql:/docker-entrypoint-initdb.d/003_seed.sql:ro
       - pgdata:/var/lib/postgresql/data
 
-  # --- optional (advanced): docker compose --profile advanced up ---
   redis:
     image: redis:7
-    profiles: ["advanced"]
     ports: ["6379:6379"]   # лише для dev, щоб ходити redis-cli з хоста
     command:
       - redis-server

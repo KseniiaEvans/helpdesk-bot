@@ -27,7 +27,7 @@ from logger import log_event
 from pricing import calc_cost
 from budget import BudgetPolicy, BudgetDecision
 from cache import cache_key, cache_get, cache_set, cache_count
-from tools import run_tool, action_key
+from tools import run_tool, action_key, fill_missing_args
 
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
@@ -44,7 +44,6 @@ DAILY_BUDGET_USD = 5.0
 BUDGET_SOFT_RATIO = 0.8
 BUDGET_HARD_RATIO = 1.0
 FALLBACK_BUDGET_ANSWER = 'Ліміт досягнуто. Спробуйте пізніше.'
-HANDOFF_ANSWER = 'Підключаємо оператора.'
 
 CACHE_TTL_S = int(os.getenv("CACHE_TTL_S", str(24 * 3600)))
 if CACHE_TTL_S <= 0:
@@ -232,50 +231,49 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         response = await app.state.http.post(
             f"{GATEWAY}/v1/chat/completions",
             json=payload,
-            headers={"X-Request-ID": str(request_id)},  # наскрізний ID до gateway
+            headers={"X-Request-ID": str(request_id)},
         )
-        
         http_status = response.status_code
         data = response.json()
 
-        message = data["choices"][0].get("message")
+        message = data["choices"][0].get("message") or {}
         finish_reason = data["choices"][0].get("finish_reason")
         answer = message.get("content") or ""
         resolved_model = data.get("model")
-
-        # tools + HITL (W3/W4): якщо модель попросила інструмент — виконати;
-        # перед незворотною дією (створити тікет) спитати людину. поки лише читаємо назву.
-        # TODO(student, W3/W4)
-        tools = message.get("tool_calls")
-        if isinstance(tools, list) and tools and isinstance(tools[0], dict):
-            fn = tools[0].get("function") or {}
-            tool_call = fn.get("name")
-            tool_args = json.loads(fn.get("arguments") or "{}")
-
-
 
         usage = data["usage"]
         prompt_tokens = int(usage["prompt_tokens"])
         completion_tokens = int(usage["completion_tokens"])
     except Exception as e:
-        # мережа/gateway недоступні або відповідь не розпарсилась (status лишиться 0/5xx).
-        # TODO(student, W4): тут краще graceful degradation
         error = repr(e)
         log_event('llm_request_error', request_id=request_id, error=error)
         answer = "Сервіс тимчасово недоступний."
 
-    # tools (W3): модель попросила інструмент → виконуємо і підклеюємо результат
+    # tool_call розбираємо ПІСЛЯ try: usage уже збережено, а зламані arguments
+    # не перетворюють успішну відповідь моделі на «сервіс недоступний»
+    if error is None:
+        tool_calls = message.get("tool_calls")
+        if isinstance(tool_calls, list) and tool_calls and isinstance(tool_calls[0], dict):
+            fn = tool_calls[0].get("function") or {}
+            tool_call = fn.get("name")
+            try:
+                tool_args = json.loads(fn.get("arguments") or "{}")
+            except ValueError as e:          # json.JSONDecodeError — підклас ValueError
+                log_event("tool_args_unparsable", request_id=request_id,
+                          tool=tool_call, error=repr(e))
+                tool_args = None             # run_tool відхилить як INVALID_ARGS
+
+    # tools (W3): модель попросила інструмент → валідуємо, виконуємо, підклеюємо результат
     if error is None and tool_call is not None:
-        idem_key = (action_key(body.conversation_id, tool_call, tool_args)
-            if body.conversation_id else str(request_id))
-        tool_result, timed_out = await run_tool(
-            tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
-        log_event("tool_executed", 
-            request_id=request_id, tool=tool_call, known=tool_result is not None or timed_out, timed_out=timed_out)
-        if timed_out:
-            answer += " (не вдалося перевірити статус, спробуйте пізніше)"
-        elif tool_result is not None:
-            answer += f" ({tool_result})"
+        tool_args = fill_missing_args(tool_call, tool_args, body.message)   # ← новий рядок
+        idem_key = (action_key(body.conversation_id, tool_call, tool_args, body.message))
+                    
+        outcome = await run_tool(tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
+        log_event("tool_executed", request_id=request_id, tool=tool_call,
+                  status=outcome.status.value,
+                  arg_keys=sorted(tool_args) if isinstance(tool_args, dict) else None)
+        if outcome.text:
+            answer += f" ({outcome.text})"
 
     # кешуємо лише чисту успішну відповідь:
     if error is None and http_status == 200 and tool_call is None \
