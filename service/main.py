@@ -22,7 +22,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 import db as db
-from router import route, BudgetMode
+from router import route, BudgetMode, classify, Tier
 from logger import log_event
 from pricing import calc_cost
 from budget import BudgetPolicy, BudgetDecision
@@ -38,6 +38,7 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 DB_CONN = os.getenv("DB_CONN", "host=postgres dbname=llmops user=llmops password=llmops")
 DEFAULT_MODEL = os.getenv("MODEL", "mock")
 SUPPORT_ASSISTANT_PROMPT_NAME = os.getenv("SUPPORT_ASSISTANT_PROMPT_NAME", "support-system")
+HANDOFF_ANSWER = "Передаю ваше звернення оператору, з вами зв'яжуться найближчим часом."
 
 CHEAP_MODEL_DEFAULT = "mock-mini"
 DAILY_BUDGET_USD = 5.0
@@ -145,6 +146,8 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         budget = BudgetDecision(BudgetMode.NORMAL, 0.0, DAILY_BUDGET_USD, 0.0, "budget check failed")
 
     if budget.mode is BudgetMode.HARD_STOP:
+        tier, _, intent = classify(body.message.lower())
+        content = HANDOFF_ANSWER if tier is Tier.ESCALATION else FALLBACK_BUDGET_ANSWER
         latency_ms = int((time.perf_counter() - started_at) * 1000)
         log_event("budget_hard_stop", request_id=request_id, model=None,
                         spent_usd=budget.spent_usd, budget_mode=budget.mode,
@@ -153,13 +156,14 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         async with app.state.db.connection() as conn: 
             await db.log_request(
                 conn, request_id, model=None, prompt_version=None,
+                tier=tier.value, intent=intent,
                 latency_ms=latency_ms, prompt_tokens=0, completion_tokens=0, 
-                cost_usd=None, http_status=200, route_reason="budget_hard_stop",
+                cost_usd=None, http_status=200,
+                route_reason="budget_hard_stop_handoff" if tier is Tier.ESCALATION else "budget_hard_stop",
                 budget_mode=budget.mode, budget_reason=budget.reason,
             )
-        return ChatOut(request_id=request_id, content=FALLBACK_BUDGET_ANSWER, tool=None,
+        return ChatOut(request_id=request_id, content=content, tool=None,
                        latency_ms=latency_ms, prompt_version=None)
-    #
     
     route_decision = route(body.message, budget_mode=budget.mode, default_model=DEFAULT_MODEL)
 
@@ -265,9 +269,9 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 
     # tools (W3): модель попросила інструмент → валідуємо, виконуємо, підклеюємо результат
     if error is None and tool_call is not None:
-        tool_args = fill_missing_args(tool_call, tool_args, body.message)   # ← новий рядок
-        idem_key = (action_key(body.conversation_id, tool_call, tool_args, body.message))
-                    
+        tool_args = fill_missing_args(tool_call, tool_args, body.message)
+        idem_key = (action_key(body.conversation_id, tool_call, tool_args, body.message)
+                    if body.conversation_id else str(request_id))
         outcome = await run_tool(tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
         log_event("tool_executed", request_id=request_id, tool=tool_call,
                   status=outcome.status.value,
