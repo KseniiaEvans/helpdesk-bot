@@ -7,6 +7,8 @@ from redis.asyncio import Redis
 
 from logger import log_event
 
+RESPONSE_PREFIX = "resp:"
+CACHE_PREFIX = "cache:"
 
 def normalize(message: str) -> str:
     return " ".join(message.split()).lower()
@@ -16,7 +18,7 @@ def cache_key(model: str, system_prompt: str, message: str) -> str:
     # у ключі все, що впливає на відповідь: модель, ТЕКСТ промпта, повідомлення.
     # sha256 — щоб ключ мав фіксовану довжину і текст повідомлення не лежав у ключах Redis.
     raw = json.dumps([model, system_prompt, normalize(message)], ensure_ascii=False)
-    return "resp:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return RESPONSE_PREFIX + hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 # Усі виклики Redis загорнуті в try: якщо Redis недоступний — працюємо без кешу,
@@ -60,9 +62,10 @@ async def cache_set(redis: Redis, key: str, answer: str, ttl_s: int) -> None:
     except Exception as e:
         log_event("cache_error", op="set", error=repr(e))
 
+
 async def cache_count(redis: Redis, name: str) -> None:
     # лічильники в Redis: спільні для всіх екземплярів сервісу й переживають рестарт
     try:
-        await redis.incr(f"cache:{name}")
+        await redis.incr(f"{CACHE_PREFIX}{name}")
     except Exception as e:
         log_event("cache_error", op="incr", error=repr(e))
