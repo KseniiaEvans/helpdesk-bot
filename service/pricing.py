@@ -1,5 +1,6 @@
 # pricing.py — [W2] навчальні тарифи, USD за 1k токенів
 from decimal import Decimal
+from logger import log_event
 
 PRICES: dict[str, tuple[Decimal, Decimal]] = {
     "mock-mini":   (Decimal("0.00015"), Decimal("0.0006")),
@@ -8,7 +9,9 @@ PRICES: dict[str, tuple[Decimal, Decimal]] = {
 
 def calc_cost(model: str, prompt_tokens: int, completion_tokens: int) -> Decimal | None:
     price = PRICES.get(model)
-    if price is None:
+    log_event("calc_cost", model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+    
+    if price is None or prompt_tokens is None or completion_tokens is None:
         return None  # невідомо ≠ безкоштовно → NULL у лозі
     in_per_1k, out_per_1k = price
     cost = (Decimal(prompt_tokens) / 1000 * in_per_1k

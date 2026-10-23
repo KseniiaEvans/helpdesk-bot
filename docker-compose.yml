@@ -10,8 +10,11 @@ services:
     environment:
       - GATEWAY_URL=http://gateway:4000
       - DB_CONN=host=postgres dbname=llmops user=llmops password=llmops
-      - MODEL=${MODEL:-mock}   # mock (за замовч.) або gpt-5-mini / claude-haiku (потрібен ключ у gateway/.env)
-    depends_on: [gateway, postgres]
+      - MODEL=${MODEL:-mock}
+      - CACHE_TTL_S=${CACHE_TTL_S:-86400}
+      - REDIS_URL=redis://redis:6379/0
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-}   # порожньо = semantic cache вимкнено
+    depends_on: [gateway, postgres, redis]
 
   gateway:
     # nightly-тег рухомий — пінимо перевірений digest, щоб у всіх студентів був той самий gateway
@@ -45,11 +48,34 @@ services:
       - ./db/003_seed.sql:/docker-entrypoint-initdb.d/003_seed.sql:ro
       - pgdata:/var/lib/postgresql/data
 
-  # --- optional (advanced): docker compose --profile advanced up ---
   redis:
     image: redis:7
-    profiles: ["advanced"]
-    ports: ["6379:6379"]
+    ports: ["6379:6379"]   # лише для dev, щоб ходити redis-cli з хоста
+    command:
+      - redis-server
+      - --maxmemory
+      - "128mb"
+      - --maxmemory-policy
+      - allkeys-lru        # переповнення → витісняємо найдавніше використане, а не OOM на SET
+      - --save
+      - ""                 # без RDB-знімків: це кеш, втратити його при рестарті — нормально
+      - --appendonly
+      - "no"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+
+  ollama:
+    image: ollama/ollama:0.40.5
+    profiles: ["ollama"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama:/root/.ollama
 
 volumes:
+  ollama:
   pgdata:
