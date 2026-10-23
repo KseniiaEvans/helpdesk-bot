@@ -30,6 +30,7 @@ class ToolSpec:
     timeout_s: float
     schema: dict  # JSON Schema аргументів
     handler: Callable[[dict], Awaitable[str]]
+    requires_approval: bool
     timeout_message: str = "не вдалося виконати дію вчасно, спробуйте пізніше"
     busy_message: str = "така сама дія вже виконується, зачекайте"
     unavailable_message: str = "зараз не можу безпечно виконати дію, підключаю оператора"
@@ -44,6 +45,7 @@ class ToolStatus(str, Enum):
     UNAVAILABLE = "unavailable"
     INVALID_ARGS = "invalid_args"
     UNKNOWN_TOOL = "unknown_tool"
+    NEEDS_APPROVAL = "needs_approval"
     ERROR = "error"
 
 
@@ -71,6 +73,7 @@ TOOLS: dict[str, ToolSpec] = {
                     "properties": {"order_id": {"type": "string"}},
                     "required": ["order_id"]},
             handler=_lookup_order,
+            requires_approval=False,
             timeout_message="не вдалося перевірити статус, спробуйте пізніше",
         ),
         ToolSpec(
@@ -81,7 +84,7 @@ TOOLS: dict[str, ToolSpec] = {
                     "properties": {"subject": {"type": "string"}},
                     "required": ["subject"]},
             handler=_create_ticket,
-            # поки що не перевірить, проте далі буде реалізовано через /approvals
+            requires_approval=True,
             timeout_message="не вдалося підтвердити створення тікета — не повторюйте запит, оператор перевірить",
             busy_message="тікет уже створюється або його перевіряє оператор — не повторюйте запит"
         ),
@@ -129,12 +132,17 @@ def action_key(conversation_id, tool_name: str, args, user_message: str = "") ->
 
 
 
-async def run_tool(name: str, args, idem_key: str | None = None, redis=None) -> ToolResult:
+async def run_tool(name: str, args, idem_key: str | None = None, redis=None,
+                   approved: bool = False) -> ToolResult:
     spec = TOOLS.get(name)
     if spec is None:
         log_event("tool_unknown", tool=name)
         return ToolResult(ToolStatus.UNKNOWN_TOOL)
- 
+
+    if spec.requires_approval and not approved:
+        log_event("tool_needs_approval", tool=name)
+        return ToolResult(ToolStatus.NEEDS_APPROVAL)
+
     problem = validate_args(spec, args)
     if problem:
         log_event("tool_args_invalid", tool=name, error=problem)

@@ -28,7 +28,9 @@ from pricing import calc_cost
 from budget import BudgetPolicy, BudgetDecision
 from cache import cache_key, cache_get, cache_set, cache_count
 from stats import count_fallback
-from tools import run_tool, action_key, fill_missing_args
+from tools import run_tool, action_key, fill_missing_args, validate_args, TOOLS, ToolStatus
+from guardrails import mask_pii, detect_injection, INJECTION_GUARD, INJECTION_REFUSAL
+import approvals
 from gateway import call_gateway, CallResult
 import breaker
 
@@ -139,6 +141,29 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     request.state.request_id = request_id
     response.headers["X-Request-ID"] = str(request_id)
     started_at = time.perf_counter()
+ 
+    # guardrails
+    message, pii_hits = mask_pii(body.message)
+    if pii_hits:
+        # policy log: що спрацювало і яким правилом; самі адреси не пишемо
+        log_event("policy", request_id=request_id, rule="pii_email",
+                  action="mask", count=pii_hits)
+
+    # prompt injection
+    injection_rule = detect_injection(message) if INJECTION_GUARD else None
+    if injection_rule:
+        log_event("policy", request_id=request_id, rule=injection_rule, action="block")
+        latency_ms = int((time.perf_counter() - started_at) * 1000)
+        async with app.state.db.connection() as conn:
+            await db.log_request(
+                conn, request_id, model=None, prompt_version=None,
+                latency_ms=latency_ms, prompt_tokens=0, completion_tokens=0,
+                cost_usd=None, http_status=200,
+                route_reason=f"policy:{injection_rule}",
+            )
+        return ChatOut(request_id=request_id, content=INJECTION_REFUSAL, tool=None,
+                       latency_ms=latency_ms, prompt_version=None)
+
 
    # budget decision
     try:
@@ -150,7 +175,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         budget = BudgetDecision(BudgetMode.NORMAL, 0.0, DAILY_BUDGET_USD, 0.0, "budget check failed")
 
     if budget.mode is BudgetMode.HARD_STOP:
-        tier, _, intent = classify(body.message.lower())
+        tier, _, intent = classify(message.lower())
         content = HANDOFF_ANSWER if tier is Tier.ESCALATION else FALLBACK_BUDGET_ANSWER
         latency_ms = int((time.perf_counter() - started_at) * 1000)
         log_event("budget_hard_stop", request_id=request_id, model=None,
@@ -169,19 +194,16 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         return ChatOut(request_id=request_id, content=content, tool=None,
                        latency_ms=latency_ms, prompt_version=None)
     
-    route_decision = route(body.message, budget_mode=budget.mode, default_model=DEFAULT_MODEL)
+    route_decision = route(message, budget_mode=budget.mode, default_model=DEFAULT_MODEL)
 
     async with app.state.db.connection() as conn: 
         prompt = await db.get_active_prompt(conn, SUPPORT_ASSISTANT_PROMPT_NAME)
 
     prompt_version = prompt["version"]
     system_prompt = prompt["body"]
-    
-    # guardrails (W4): тут перевірити вхід на PII / інʼєкції. поки нічого.
-    # TODO(student, W4)
 
     # cache (W3): перед викликом моделі шукаємо готову відповідь
-    key = cache_key(route_decision.model, system_prompt, body.message)
+    key = cache_key(route_decision.model, system_prompt, message)
     cached_answer = await cache_get(app.state.redis, key)
 
     if cached_answer is not None:
@@ -236,7 +258,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         if i > 0:
             await count_fallback(app.state.redis)
         res = await call_gateway(app.state.http, GATEWAY_URL, model,
-                                system_prompt, body.message, request_id)
+                                system_prompt, message, request_id)
         if res.ok:
             breaker.record_success(model)
             answered_model = model
@@ -281,14 +303,18 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 
     # tools → валідуємо, виконуємо, підклеюємо результат
     if error is None and tool_call is not None:
-        tool_args = fill_missing_args(tool_call, tool_args, body.message)
-        idem_key = action_key(body.conversation_id or request_id, tool_call, tool_args, body.message)
-        outcome = await run_tool(tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
-        log_event("tool_executed", request_id=request_id, tool=tool_call,
-                  status=outcome.status.value,
-                  arg_keys=sorted(tool_args) if isinstance(tool_args, dict) else None)
-        if outcome.text:
-            answer += f" ({outcome.text})"
+        tool_args = fill_missing_args(tool_call, tool_args, message)
+        idem_key = action_key(body.conversation_id or request_id, tool_call, tool_args, message)
+        spec = TOOLS.get(tool_call)
+        if spec is not None and spec.requires_approval:
+            answer += f" ({await propose_action(spec, tool_args, idem_key, request_id)})"
+        else:
+            outcome = await run_tool(tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
+            log_event("tool_executed", request_id=request_id, tool=tool_call,
+                      status=outcome.status.value,
+                      arg_keys=sorted(tool_args) if isinstance(tool_args, dict) else None)
+            if outcome.text:
+                answer += f" ({outcome.text})"
 
     # кешуємо лише чисту успішну відповідь:
     if error is None and http_status == 200 and tool_call is None \
@@ -403,6 +429,55 @@ async def providers():
     return {"todo": "provider health"}
 
 
-@app.get("/approvals")  # W4: { pending: [ { id, action } ] }
-async def approvals():
-    return {"todo": "pending HITL approvals"}
+# ---------------------------------------------------------------------------
+# HITL (W4): єдиний гейт для дій з requires_approval
+# ---------------------------------------------------------------------------
+async def propose_action(spec, tool_args, idem_key: str, request_id) -> str:
+    """Замість виконання — заявка. Повертає текст, який дописуємо у відповідь чату.
+    Номера тікета тут бути не може: дія ще не сталася."""
+    problem = validate_args(spec, tool_args)
+    if problem:
+        log_event("tool_args_invalid", request_id=request_id, tool=spec.name, error=problem)
+        return spec.invalid_args_message
+    try:
+        async with app.state.db.connection() as conn:
+            approval_id, created = await approvals.create(
+                conn, action=spec.name, args=tool_args,
+                action_key=idem_key, request_id=request_id)
+    except psycopg.Error as e:
+        # fail-closed: без черги дію не виконуємо, а користувачу — чесний текст
+        log_event("approval_create_failed", request_id=request_id, tool=spec.name, error=repr(e))
+        return "не вдалося передати заявку оператору, спробуйте трохи згодом"
+    log_event("approval_created" if created else "approval_deduplicated",
+              request_id=request_id, approval_id=approval_id, tool=spec.name)
+    return f"очікує підтвердження оператора, id={approval_id}"
+
+
+@app.get("/approvals")  # W4: { pending: [ { id, action, ... } ], done: [ { id, state, result, ... } ] }
+async def list_approvals():
+    async with app.state.db.connection() as conn:
+        return await approvals.snapshot(conn)
+
+
+@app.post("/approvals/{approval_id}/approve")
+async def approve(approval_id: str, x_actor: str | None = Header(default=None)):
+    # 1) атомарно захоплюємо: pending → executing. Повтор, невідомий id і
+    #    прострочена заявка — однаковий 404, щоб не було оракула для перебору id.
+    async with app.state.db.connection() as conn:
+        claimed = await approvals.claim(conn, approval_id, x_actor)
+    if claimed is None:
+        log_event("approval_not_found", approval_id=approval_id, actor=x_actor)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="already done")
+
+    # 2) виконання незворотної дії живе ТІЛЬКИ тут, після людського «так»
+    outcome = await run_tool(claimed["action"], claimed["args"],
+                             idem_key=f"approval:{approval_id}",
+                             redis=app.state.redis, approved=True)
+    ok = outcome.status is ToolStatus.OK
+
+    # 3) результат лишається в заявці → видно в GET /approvals (done)
+    async with app.state.db.connection() as conn:
+        await approvals.finish(conn, approval_id, ok=ok, result=outcome.text)
+    log_event("approval_executed", approval_id=approval_id, request_id=claimed["request_id"],
+              tool=claimed["action"], actor=x_actor, status=outcome.status.value)
+    return {"id": approval_id, "state": "approved" if ok else "failed", "result": outcome.text}
