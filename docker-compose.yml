@@ -14,6 +14,7 @@ services:
       - CACHE_TTL_S=${CACHE_TTL_S:-86400}
       - REDIS_URL=redis://redis:6379/0
       - EMBEDDING_MODEL=${EMBEDDING_MODEL:-}   # порожньо = semantic cache вимкнено
+      - BREAKER_HALF_OPEN=${BREAKER_HALF_OPEN:-1}
     depends_on: [gateway, postgres, redis]
 
   gateway:

@@ -29,7 +29,8 @@ from budget import BudgetPolicy, BudgetDecision
 from cache import cache_key, cache_get, cache_set, cache_count
 from stats import count_fallback
 from tools import run_tool, action_key, fill_missing_args
-from gateway import call_gateway
+from gateway import call_gateway, CallResult
+import breaker
 
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
@@ -226,33 +227,43 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 
     chain = route_decision.models
 
+    res = None
     answered_model = None
     for i, model in enumerate(chain):
+        if not breaker.allow(model):
+            log_event("breaker_skip", request_id=request_id, model=model)
+            continue
         if i > 0:
             await count_fallback(app.state.redis)
         res = await call_gateway(app.state.http, GATEWAY_URL, model,
                                 system_prompt, body.message, request_id)
         if res.ok:
+            breaker.record_success(model)
             answered_model = model
+            answer, finish_reason = res.answer, res.finish_reason
+            resolved_model = res.resolved_model
+            prompt_tokens, completion_tokens = res.prompt_tokens, res.completion_tokens
             break
 
+        client_error = 400 <= res.status < 500 and res.status != 429
+        if not client_error:
+            breaker.record_failure(model)
         log_event("llm_attempt_failed", request_id=request_id, model=model,
                 attempt=i, status=res.status, error_type=res.error_type)
-
-        if 400 <= res.status < 500 and res.status != 429:
+        if client_error:
             break
+    
+    if res is None:   # усі моделі ланцюга в стані open — не викликали жодної
+        res = CallResult(ok=False, status=503, error_type="circuit_open",
+                        error="all routes open")
 
     http_status = res.status
-    if answered_model:
-        answer, finish_reason = res.answer, res.finish_reason
-        resolved_model = res.resolved_model
-        prompt_tokens, completion_tokens = res.prompt_tokens, res.completion_tokens
     if not res.ok:
         http_status = 503 if http_status in (200, 0) else http_status
         error, error_type = res.error, res.error_type
         log_event("llm_request_error", request_id=request_id,
                 status=res.status, error_type=error_type, error=error)
-        answer = FALLBACK_GATEWAY_ANSWER
+        answer = HANDOFF_ANSWER if route_decision.handoff_on_failure else FALLBACK_GATEWAY_ANSWER
 
     # tool_call розбираємо ПІСЛЯ try: usage уже збережено, а зламані arguments
     # не перетворюють успішну відповідь моделі на «сервіс недоступний»
