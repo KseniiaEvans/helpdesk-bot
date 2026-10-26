@@ -65,17 +65,23 @@ chat '{"message":"Where is my order #123?"}' >/dev/null
 st=$(sql "SELECT cache_status FROM requests ORDER BY created_at DESC LIMIT 1;")
 [ "$st" = "miss" ] && ok "відповідь з інструментом не кешується" || ko "відповідь з інструментом взята з кешу"
 
-echo "== 5. Ідемпотентність (опційно)"
-t1=$(chat "{\"message\":\"refund please\",\"conversation_id\":\"$CONV\"}" | field content | grep -o 'T-[0-9a-f]*')
-t2=$(chat "{\"message\":\"refund please\",\"conversation_id\":\"$CONV\"}" | field content | grep -o 'T-[0-9a-f]*')
-[ -n "$t1" ] && [ "$t1" = "$t2" ] && ok "одна розмова, та сама дія → один тікет ($t1)" || ko "тікети різні: '$t1' vs '$t2'"
+echo "== 5. Ідемпотентність (опційно): з HITL — на рівні заявки, не тікета"
+aid() { grep -o 'id=[0-9a-f]\{8\}' | head -1 | cut -d= -f2; }
+r1=$(chat "{\"message\":\"refund please\",\"conversation_id\":\"$CONV\"}" | field content)
+a1=$(echo "$r1" | aid)
+a2=$(chat "{\"message\":\"refund please\",\"conversation_id\":\"$CONV\"}" | field content | aid)
+echo "$r1" | grep -q 'T-[0-9a-f]' && ko "у чаті номер тікета — дія виконалась без підтвердження" \
+                                  || ok "тікета в чаті немає (create_ticket іде через HITL)"
+[ -n "$a1" ] && [ "$a1" = "$a2" ] && ok "одна розмова, та сама дія → одна заявка ($a1)" \
+                                  || ko "заявки різні: '$a1' vs '$a2'"
 CONV2=$(uuidgen | tr 'A-Z' 'a-z')
-t3=$(chat "{\"message\":\"refund please\",\"conversation_id\":\"$CONV2\"}" | field content | grep -o 'T-[0-9a-f]*')
-[ -n "$t3" ] && [ "$t3" != "$t1" ] && ok "інша розмова → новий тікет ($t3)" || ko "інша розмова отримала той самий тікет"
-t4=$(chat '{"message":"refund please"}' | field content | grep -o 'T-[0-9a-f]*')
-t5=$(chat '{"message":"refund please"}' | field content | grep -o 'T-[0-9a-f]*')
-[ -n "$t4" ] && [ "$t4" != "$t5" ] && ok "без conversation_id → різні тікети (межа request_id)" || ko "без conversation_id: '$t4' vs '$t5'"
-
+a3=$(chat "{\"message\":\"refund please\",\"conversation_id\":\"$CONV2\"}" | field content | aid)
+[ -n "$a3" ] && [ "$a3" != "$a1" ] && ok "інша розмова → нова заявка ($a3)" \
+                                  || ko "інша розмова: '$a3' (очікував новий id ≠ '$a1')"
+a4=$(chat '{"message":"refund please"}' | field content | aid)
+a5=$(chat '{"message":"refund please"}' | field content | aid)
+[ -n "$a4" ] && [ -n "$a5" ] && [ "$a4" != "$a5" ] && ok "без conversation_id → різні заявки (межа request_id)" \
+                                  || ko "без conversation_id: '$a4' vs '$a5'"
 echo
 echo "Пройдено: $PASS, не пройдено: $FAIL"
 [ "$FAIL" -eq 0 ]

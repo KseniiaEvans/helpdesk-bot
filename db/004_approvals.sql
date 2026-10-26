@@ -16,11 +16,12 @@ CREATE TABLE IF NOT EXISTS approvals (
     action_key  TEXT NOT NULL,
     request_id  UUID,
     state       TEXT NOT NULL DEFAULT 'pending'
-                CHECK (state IN ('pending', 'executing', 'approved', 'failed', 'expired')),
+                CHECK (state IN ('pending', 'executing', 'approved', 'failed', 'expired', 'rejected')),
     result      TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     decided_at  TIMESTAMPTZ,
-    decided_by  TEXT
+    decided_by  TEXT,
+    reject_reason TEXT
 );
 
 -- Один спільний HITL-гейт: на той самий намір (action_key з теми 6) може бути

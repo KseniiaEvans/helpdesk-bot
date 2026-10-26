@@ -50,6 +50,7 @@ services:
       - ./db/002_promote_prompt.sql:/docker-entrypoint-initdb.d/002_promote_prompt.sql:ro
       - ./db/003_seed.sql:/docker-entrypoint-initdb.d/003_seed.sql:ro
       - ./db/004_approvals.sql:/docker-entrypoint-initdb.d/004_approvals.sql:ro
+      - ./db/005_create_approval.sql:/docker-entrypoint-initdb.d/005_create_approval.sql:ro
       - pgdata:/var/lib/postgresql/data
 
   redis:

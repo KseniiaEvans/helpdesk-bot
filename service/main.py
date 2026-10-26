@@ -131,6 +131,8 @@ class PromptOut(BaseModel):
     version: str
     active: bool
 
+class RejectIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
 
 # ---------------------------------------------------------------------------
 # routes
@@ -138,6 +140,7 @@ class PromptOut(BaseModel):
 @app.post("/chat", response_model=ChatOut)
 async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     request_id = uuid.uuid4()
+    conversation_id = body.conversation_id
     request.state.request_id = request_id
     response.headers["X-Request-ID"] = str(request_id)
     started_at = time.perf_counter()
@@ -156,7 +159,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         latency_ms = int((time.perf_counter() - started_at) * 1000)
         async with app.state.db.connection() as conn:
             await db.log_request(
-                conn, request_id, model=None, prompt_version=None,
+                conn, request_id, conversation_id, model=None, prompt_version=None,
                 latency_ms=latency_ms, prompt_tokens=0, completion_tokens=0,
                 cost_usd=None, http_status=200,
                 route_reason=f"policy:{injection_rule}",
@@ -184,7 +187,8 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 
         async with app.state.db.connection() as conn: 
             await db.log_request(
-                conn, request_id, model=None, prompt_version=None,
+                conn, request_id, conversation_id, 
+                model=None, prompt_version=None,
                 tier=tier.value, intent=intent,
                 latency_ms=latency_ms, prompt_tokens=0, completion_tokens=0, 
                 cost_usd=None, http_status=200,
@@ -214,7 +218,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
                   prompt_version=prompt_version, latency_ms=latency_ms)
         async with app.state.db.connection() as conn:
             await db.log_request(
-                conn, request_id,
+                conn, request_id, conversation_id,
                 model=route_decision.model,
                 prompt_version=prompt_version,
                 latency_ms=latency_ms,
@@ -307,7 +311,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         idem_key = action_key(body.conversation_id or request_id, tool_call, tool_args, message)
         spec = TOOLS.get(tool_call)
         if spec is not None and spec.requires_approval:
-            answer += f" ({await propose_action(spec, tool_args, idem_key, request_id)})"
+            answer += f" ({await add_action_for_approve(spec, tool_args, idem_key, request_id)})"
         else:
             outcome = await run_tool(tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
             log_event("tool_executed", request_id=request_id, tool=tool_call,
@@ -347,7 +351,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     )
     async with app.state.db.connection() as conn:
         await db.log_request(
-            conn, request_id,
+            conn, request_id, conversation_id,
             model=log_model, 
             prompt_version=prompt_version,
             latency_ms=latency_ms, 
@@ -432,25 +436,37 @@ async def providers():
 # ---------------------------------------------------------------------------
 # HITL (W4): єдиний гейт для дій з requires_approval
 # ---------------------------------------------------------------------------
-async def propose_action(spec, tool_args, idem_key: str, request_id) -> str:
+async def add_action_for_approve(spec, tool_args, idem_key: str, request_id) -> str:
     """Замість виконання — заявка. Повертає текст, який дописуємо у відповідь чату.
     Номера тікета тут бути не може: дія ще не сталася."""
     problem = validate_args(spec, tool_args)
     if problem:
         log_event("tool_args_invalid", request_id=request_id, tool=spec.name, error=problem)
         return spec.invalid_args_message
+
     try:
         async with app.state.db.connection() as conn:
-            approval_id, created = await approvals.create(
+            approval_id, status, result = await approvals.create(
                 conn, action=spec.name, args=tool_args,
                 action_key=idem_key, request_id=request_id)
     except psycopg.Error as e:
-        # fail-closed: без черги дію не виконуємо, а користувачу — чесний текст
         log_event("approval_create_failed", request_id=request_id, tool=spec.name, error=repr(e))
         return "не вдалося передати заявку оператору, спробуйте трохи згодом"
-    log_event("approval_created" if created else "approval_deduplicated",
-              request_id=request_id, approval_id=approval_id, tool=spec.name)
-    return f"очікує підтвердження оператора, id={approval_id}"
+
+    log_event("approval_created" if status == "created" else "approval_deduplicated",
+              request_id=request_id, approval_id=approval_id, tool=spec.name, state=status)
+
+    if status == "approved":     # дію виконано — даємо апдейт з результатом
+        return f"це звернення вже опрацьовано: {result}"
+    if status == "executing":    # оператор підтвердив, дія саме виконується
+        return f"це звернення вже обробляється, id={approval_id}"
+    if status == "failed":       # підтвердили, але дія не вдалась / невідомо — до людини
+        log_event("approval_needs_human", request_id=request_id,
+                  approval_id=approval_id, result=result)
+        return f"{HANDOFF_ANSWER} (заявка {approval_id})"
+    if status == "rejected":     # оператор відмовив — кажемо клієнту чому
+        return f"на жаль, оператор відхилив це звернення: {result}"
+    return f"очікує підтвердження оператора, id={approval_id}"   # created | pending
 
 
 @app.get("/approvals")  # W4: { pending: [ { id, action, ... } ], done: [ { id, state, result, ... } ] }
@@ -461,8 +477,6 @@ async def list_approvals():
 
 @app.post("/approvals/{approval_id}/approve")
 async def approve(approval_id: str, x_actor: str | None = Header(default=None)):
-    # 1) атомарно захоплюємо: pending → executing. Повтор, невідомий id і
-    #    прострочена заявка — однаковий 404, щоб не було оракула для перебору id.
     async with app.state.db.connection() as conn:
         claimed = await approvals.claim(conn, approval_id, x_actor)
     if claimed is None:
@@ -481,3 +495,17 @@ async def approve(approval_id: str, x_actor: str | None = Header(default=None)):
     log_event("approval_executed", approval_id=approval_id, request_id=claimed["request_id"],
               tool=claimed["action"], actor=x_actor, status=outcome.status.value)
     return {"id": approval_id, "state": "approved" if ok else "failed", "result": outcome.text}
+
+
+@app.post("/approvals/{approval_id}/reject")
+async def reject(approval_id: str, body: RejectIn,
+                 x_actor: str | None = Header(default=None)):
+    async with app.state.db.connection() as conn:
+        rejected = await approvals.reject(conn, approval_id, x_actor, body.reason)
+    if rejected is None:
+        # та сама відповідь, що й в approve: не підказуємо, які id існують
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="already done")
+    log_event("approval_rejected", approval_id=approval_id, request_id=rejected["request_id"],
+              tool=rejected["action"], actor=x_actor, reason=body.reason)
+    return {"id": approval_id, "state": "rejected", "reason": body.reason}
+

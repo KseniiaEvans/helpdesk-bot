@@ -80,6 +80,7 @@ async def get_cost_usd_today(conn: AsyncConnection) -> list[dict]:
 async def log_request(
     conn: AsyncConnection,
     request_id: uuid.UUID,
+    conversation_id: uuid.UUID | None = None,
     *,
     model: str | None = None,
     prompt_version: str | None = None,
@@ -100,11 +101,11 @@ async def log_request(
     try:
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                "INSERT INTO requests (request_id, model, prompt_version, latency_ms, finish_reason, "
+                "INSERT INTO requests (request_id, conversation_id, model, prompt_version, latency_ms, finish_reason, "
                 "prompt_tokens, completion_tokens, cost_usd, status, "
                 "tier, route_reason, intent, resolved_model, budget_mode, budget_reason, cache_status) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-                (request_id, model, prompt_version, latency_ms, finish_reason,
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (request_id, conversation_id, model, prompt_version, latency_ms, finish_reason,
                  prompt_tokens, completion_tokens, cost_usd, str(http_status) if http_status is not None else None,
                  tier, route_reason, intent, resolved_model, budget_mode, budget_reason, cache_status),
             )
