@@ -33,7 +33,7 @@ class BudgetMode(str, Enum):
 # Fallback — лише тут, у сервісі; у конфігу LiteLLM fallbacks не налаштовуємо.
 
 TIER_ROUTES: dict[Tier, tuple[str, ...]] = {
-    Tier.FAQ:        ("mock-mini",),
+    Tier.FAQ:        ("mock-mini", "mock-strong"),
     Tier.STANDARD:   ("mock-mini", "mock-strong"),  # fallback "вгору": дорожче, але якість не падає
     Tier.ESCALATION: ("mock-strong",),              # без деградації до mini → далі handoff людині
 }
