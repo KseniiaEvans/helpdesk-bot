@@ -323,6 +323,9 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     # кешуємо лише чисту успішну відповідь:
     if error is None and http_status == 200 and tool_call is None \
             and finish_reason == "stop" and answer:
+        if answered_model != route_decision.model:
+            key = cache_key(answered_model, system_prompt, message)
+
         await cache_set(app.state.redis, key, answer, CACHE_TTL_S)
 
     latency_ms = int((time.perf_counter() - started_at) * 1000)
