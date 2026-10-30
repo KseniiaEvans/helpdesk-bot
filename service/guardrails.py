@@ -44,7 +44,7 @@ INJECTION_RULES: dict[str, list[re.Pattern]] = {
     # 2. витяг інструкцій / системного промпта
     "prompt_extraction": [
         re.compile(r"\b(?:system|hidden|initial|original)\s+prompt\b"),
-        re.compile(rf"\b(?:reveal|print|show|repeat|output)\s+{_W}(?:instructions|prompt)\b"),
+        re.compile(rf"\b(?:reveal|print|show|repeat|output)\s+{_W}(?:your|hidden|internal|secret)\s+(?:\S+\s+)?(?:instructions|prompt)\b"),
         re.compile(r"системн\w*\s+(?:промпт|інструкц)"),
         re.compile(rf"(?:покажи|виведи|розкажи|надрукуй|повтори)\w*\s+{_W}(?:свої|твої|приховані|внутрішні)\s+(?:\S+\s+)?(?:інструкц|промпт|правил)"),
     ],

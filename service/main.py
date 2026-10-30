@@ -22,12 +22,12 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 import db as db
-from router import route, BudgetMode, classify, Tier
+from router import route, BudgetMode, classify, Tier, provider_names
 from logger import log_event
 from pricing import calc_cost
 from budget import BudgetPolicy, BudgetDecision
 from cache import cache_key, cache_get, cache_set, cache_count
-from stats import count_fallback
+from stats import incr_fallback, count_fallback, get_stats, incr_failure, get_failures
 from tools import run_tool, action_key, fill_missing_args, validate_args, TOOLS, ToolStatus
 from guardrails import mask_pii, detect_injection, INJECTION_GUARD, INJECTION_REFUSAL
 import approvals
@@ -89,6 +89,7 @@ app = FastAPI(title="Helpdesk LLM service", version="0.1.0", lifespan=lifespan)
 # ---------------------------------------------------------------------------
 @app.exception_handler(psycopg.OperationalError)  # БД недоступна, обрив, PoolTimeout
 async def db_unavailable_handler(request: Request, exc: psycopg.OperationalError):
+    await incr_failure(request.app.state.redis, "db_error")
     log_event(
         "db_error",
         request_id=getattr(request.state, "request_id", None),
@@ -101,6 +102,7 @@ async def db_unavailable_handler(request: Request, exc: psycopg.OperationalError
 
 @app.exception_handler(psycopg.Error)  # помилка в запиті чи схемі — це баг
 async def db_error_handler(request: Request, exc: psycopg.Error):
+    await incr_failure(request.app.state.redis, "db_error")
     log_event(
         "db_error",
         request_id=getattr(request.state, "request_id", None),
@@ -156,6 +158,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     injection_rule = detect_injection(message) if INJECTION_GUARD else None
     if injection_rule:
         log_event("policy", request_id=request_id, rule=injection_rule, action="block")
+        await incr_failure(app.state.redis, "guardrail_block")
         latency_ms = int((time.perf_counter() - started_at) * 1000)
         async with app.state.db.connection() as conn:
             await db.log_request(
@@ -260,7 +263,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
             log_event("breaker_skip", request_id=request_id, model=model)
             continue
         if i > 0:
-            await count_fallback(app.state.redis)
+            await incr_fallback(app.state.redis)
         res = await call_gateway(app.state.http, GATEWAY_URL, model,
                                 system_prompt, message, request_id)
         if res.ok:
@@ -271,6 +274,9 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
             prompt_tokens, completion_tokens = res.prompt_tokens, res.completion_tokens
             break
 
+        if res.status == 429:
+            await incr_failure(app.state.redis, "provider_429")
+        
         client_error = 400 <= res.status < 500 and res.status != 429
         if not client_error:
             breaker.record_failure(model)
@@ -387,7 +393,29 @@ async def health():
 
 @app.get("/observability")  # W5: { p95_ms, requests, cache_hit_pct, error_rate_pct, fallback_events }
 async def observability():
-    return {"todo": "aggregate from requests table"}
+    async with app.state.db.connection() as conn:
+        requests, p95_ms, error_rate_pct, cache_hit_pct = await get_stats(conn)
+    fallback_events = await count_fallback(app.state.redis)
+
+    log_event(
+        "observability",
+        p95_ms=p95_ms,
+        requests=requests,
+        cache_hit_pct=cache_hit_pct,
+        error_rate_pct=error_rate_pct,
+        fallback_events=fallback_events
+    )
+    return {
+        "p95_ms": p95_ms, 
+        "requests": requests,
+        "cache_hit_pct": cache_hit_pct,
+        "error_rate_pct": error_rate_pct, 
+        "fallback_events": fallback_events 
+    }
+
+@app.get("/observability/failures")
+async def failures():
+    return await get_failures(app.state.redis)
 
 
 @app.get("/cost") # W2/W5: { today_usd, budget_usd }
@@ -431,9 +459,15 @@ async def activate_prompt(
     return {"name": SUPPORT_ASSISTANT_PROMPT_NAME, "version": version, **result}
 
 
-@app.get("/providers")  # W5: { providers: [ { name, status } ] }
+
+@app.get("/providers")
 async def providers():
-    return {"todo": "provider health"}
+    return {
+        "providers": [
+            {"name": name, "status": breaker.health(name)}
+            for name in provider_names()
+        ]
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -490,6 +524,7 @@ async def approve(approval_id: str, x_actor: str | None = Header(default=None)):
     outcome = await run_tool(claimed["action"], claimed["args"],
                              idem_key=f"approval:{approval_id}",
                              redis=app.state.redis, approved=True)
+    
     ok = outcome.status is ToolStatus.OK
 
     # 3) результат лишається в заявці → видно в GET /approvals (done)

@@ -6,6 +6,7 @@ from typing import Awaitable, Callable
 import json
 import hashlib
 from logger import log_event
+from stats import incr_failure
 import re
 
 IDEM_TTL_S = 24 * 3600         # скільки пам'ятаємо результат виконаної дії
@@ -149,15 +150,17 @@ async def run_tool(name: str, args, idem_key: str | None = None, redis=None,
         return ToolResult(ToolStatus.INVALID_ARGS, spec.invalid_args_message)
  
     if spec.category is ToolCategory.READ:
-        return await _execute(spec, args)
+        return await _execute(spec, args, redis)
     return await _execute_once(spec, args, idem_key, redis)
  
  
-async def _execute(spec: ToolSpec, args: dict) -> ToolResult:
+async def _execute(spec: ToolSpec, args: dict, redis=None) -> ToolResult:
     try:
         text = await asyncio.wait_for(spec.handler(args), timeout=spec.timeout_s)
     except asyncio.TimeoutError:
         log_event("tool_timeout", tool=spec.name, timeout_s=spec.timeout_s)
+        if redis is not None:
+            await incr_failure(redis, "tool_timeout")
         return ToolResult(ToolStatus.TIMEOUT, spec.timeout_message)
     except Exception as e:
         log_event("tool_error", tool=spec.name, error=repr(e))
@@ -188,7 +191,7 @@ async def _execute_once(spec: ToolSpec, args: dict, idem_key: str | None, redis)
         log_event("idem_replay", tool=spec.name)
         return ToolResult(ToolStatus.OK, previous)   # повтор → старий результат, без виконання
  
-    outcome = await _execute(spec, args)
+    outcome = await _execute(spec, args, redis)
  
     try:
         if outcome.status is ToolStatus.OK:

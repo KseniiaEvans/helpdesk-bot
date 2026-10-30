@@ -86,6 +86,11 @@ class RouteDecision:
         return self.models[1:]
 
 
+def provider_names() -> list[str]:
+    routes = list(TIER_ROUTES.values()) + list(ECONOMY_ROUTES.values())
+    return sorted({m for chain in routes for m in chain})
+
+
 def classify(text: str) -> tuple[Tier, str, str | None]:
     # Порядок важливий:
     # 1) сильна ескалація — «Забув пароль, і я подам скаргу» → escalation, не FAQ;
