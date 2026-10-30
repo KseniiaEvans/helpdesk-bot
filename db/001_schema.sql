@@ -1,8 +1,8 @@
 -- Базова схема. Студент розширює під власні потреби.
 
 CREATE TABLE IF NOT EXISTS requests (
-    request_id          UUID PRIMARY KEY, -- унікальний ідентифікатор запиту (розмови).
-    -- call_id             UUID NOT NULL, -- унікальний ідентифікатор виклику.
+    request_id          UUID PRIMARY KEY, -- унікальний ідентифікатор запиту.
+    conversation_id     UUID NULL, -- унікальний ідентифікатор розмови.
     -- call_type           TEXT NOT NULL,
     -- attempt_no          INTEGER NOT NULL,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),

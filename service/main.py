@@ -27,12 +27,17 @@ from logger import log_event
 from pricing import calc_cost
 from budget import BudgetPolicy, BudgetDecision
 from cache import cache_key, cache_get, cache_set, cache_count
-from tools import run_tool, action_key, fill_missing_args
+from stats import count_fallback
+from tools import run_tool, action_key, fill_missing_args, validate_args, TOOLS, ToolStatus
+from guardrails import mask_pii, detect_injection, INJECTION_GUARD, INJECTION_REFUSAL
+import approvals
+from gateway import call_gateway, CallResult
+import breaker
 
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
 # ---------------------------------------------------------------------------
-GATEWAY = os.getenv("GATEWAY_URL", "http://gateway:4000")
+GATEWAY_URL = os.getenv("GATEWAY_URL", "http://gateway:4000")
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 
 DB_CONN = os.getenv("DB_CONN", "host=postgres dbname=llmops user=llmops password=llmops")
@@ -45,6 +50,7 @@ DAILY_BUDGET_USD = 5.0
 BUDGET_SOFT_RATIO = 0.8
 BUDGET_HARD_RATIO = 1.0
 FALLBACK_BUDGET_ANSWER = 'Ліміт досягнуто. Спробуйте пізніше.'
+FALLBACK_GATEWAY_ANSWER = "Вибачте, тимчасові проблеми на нашому боці. Спробуйте, будь ласка, трохи згодом."
 
 CACHE_TTL_S = int(os.getenv("CACHE_TTL_S", str(24 * 3600)))
 if CACHE_TTL_S <= 0:
@@ -125,6 +131,8 @@ class PromptOut(BaseModel):
     version: str
     active: bool
 
+class RejectIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=500)
 
 # ---------------------------------------------------------------------------
 # routes
@@ -132,9 +140,33 @@ class PromptOut(BaseModel):
 @app.post("/chat", response_model=ChatOut)
 async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     request_id = uuid.uuid4()
+    conversation_id = body.conversation_id
     request.state.request_id = request_id
     response.headers["X-Request-ID"] = str(request_id)
     started_at = time.perf_counter()
+ 
+    # guardrails
+    message, pii_hits = mask_pii(body.message)
+    if pii_hits:
+        # policy log: що спрацювало і яким правилом; самі адреси не пишемо
+        log_event("policy", request_id=request_id, rule="pii_email",
+                  action="mask", count=pii_hits)
+
+    # prompt injection
+    injection_rule = detect_injection(message) if INJECTION_GUARD else None
+    if injection_rule:
+        log_event("policy", request_id=request_id, rule=injection_rule, action="block")
+        latency_ms = int((time.perf_counter() - started_at) * 1000)
+        async with app.state.db.connection() as conn:
+            await db.log_request(
+                conn, request_id, conversation_id, model=None, prompt_version=None,
+                latency_ms=latency_ms, prompt_tokens=0, completion_tokens=0,
+                cost_usd=None, http_status=200,
+                route_reason=f"policy:{injection_rule}",
+            )
+        return ChatOut(request_id=request_id, content=INJECTION_REFUSAL, tool=None,
+                       latency_ms=latency_ms, prompt_version=None)
+
 
    # budget decision
     try:
@@ -146,7 +178,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         budget = BudgetDecision(BudgetMode.NORMAL, 0.0, DAILY_BUDGET_USD, 0.0, "budget check failed")
 
     if budget.mode is BudgetMode.HARD_STOP:
-        tier, _, intent = classify(body.message.lower())
+        tier, _, intent = classify(message.lower())
         content = HANDOFF_ANSWER if tier is Tier.ESCALATION else FALLBACK_BUDGET_ANSWER
         latency_ms = int((time.perf_counter() - started_at) * 1000)
         log_event("budget_hard_stop", request_id=request_id, model=None,
@@ -155,7 +187,8 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 
         async with app.state.db.connection() as conn: 
             await db.log_request(
-                conn, request_id, model=None, prompt_version=None,
+                conn, request_id, conversation_id, 
+                model=None, prompt_version=None,
                 tier=tier.value, intent=intent,
                 latency_ms=latency_ms, prompt_tokens=0, completion_tokens=0, 
                 cost_usd=None, http_status=200,
@@ -165,19 +198,16 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         return ChatOut(request_id=request_id, content=content, tool=None,
                        latency_ms=latency_ms, prompt_version=None)
     
-    route_decision = route(body.message, budget_mode=budget.mode, default_model=DEFAULT_MODEL)
+    route_decision = route(message, budget_mode=budget.mode, default_model=DEFAULT_MODEL)
 
     async with app.state.db.connection() as conn: 
         prompt = await db.get_active_prompt(conn, SUPPORT_ASSISTANT_PROMPT_NAME)
 
     prompt_version = prompt["version"]
     system_prompt = prompt["body"]
-    
-    # guardrails (W4): тут перевірити вхід на PII / інʼєкції. поки нічого.
-    # TODO(student, W4)
 
     # cache (W3): перед викликом моделі шукаємо готову відповідь
-    key = cache_key(route_decision.model, system_prompt, body.message)
+    key = cache_key(route_decision.model, system_prompt, message)
     cached_answer = await cache_get(app.state.redis, key)
 
     if cached_answer is not None:
@@ -188,7 +218,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
                   prompt_version=prompt_version, latency_ms=latency_ms)
         async with app.state.db.connection() as conn:
             await db.log_request(
-                conn, request_id,
+                conn, request_id, conversation_id,
                 model=route_decision.model,
                 prompt_version=prompt_version,
                 latency_ms=latency_ms,
@@ -209,89 +239,104 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     # MISS: далі звичайний виклик моделі
     await cache_count(app.state.redis, "misses")
 
-
     # fallback (W4): якщо тут 429/5xx — піти на іншого провайдера. поки один виклик.
-    # TODO(student, W4)
-
-    payload = {
-        "model": route_decision.model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": body.message},
-        ],
-    }
-
     answer = ""
-    tool_call = None
-    tool_args = {}
-    error = None
-    error_type = None
     finish_reason = None
     resolved_model = None
     prompt_tokens = None
     completion_tokens = None
-    http_status = 0  # 0 = відповіді не було
-    try:
-        response = await app.state.http.post(
-            f"{GATEWAY}/v1/chat/completions",
-            json=payload,
-            headers={"X-Request-ID": str(request_id)},
-        )
-        http_status = response.status_code
-        data = response.json()
+    http_status = 0
+    error = None
+    error_type = None
+    tool_call = None
+    tool_args = {}
 
-        message = data["choices"][0].get("message") or {}
-        finish_reason = data["choices"][0].get("finish_reason")
-        answer = message.get("content") or ""
-        resolved_model = data.get("model")
+    chain = route_decision.models
 
-        usage = data["usage"]
-        prompt_tokens = int(usage["prompt_tokens"])
-        completion_tokens = int(usage["completion_tokens"])
-    except Exception as e:
-        error = repr(e)
-        log_event('llm_request_error', request_id=request_id, error=error)
-        answer = "Сервіс тимчасово недоступний."
+    res = None
+    answered_model = None
+    for i, model in enumerate(chain):
+        if not breaker.allow(model):
+            log_event("breaker_skip", request_id=request_id, model=model)
+            continue
+        if i > 0:
+            await count_fallback(app.state.redis)
+        res = await call_gateway(app.state.http, GATEWAY_URL, model,
+                                system_prompt, message, request_id)
+        if res.ok:
+            breaker.record_success(model)
+            answered_model = model
+            answer, finish_reason = res.answer, res.finish_reason
+            resolved_model = res.resolved_model
+            prompt_tokens, completion_tokens = res.prompt_tokens, res.completion_tokens
+            break
+
+        client_error = 400 <= res.status < 500 and res.status != 429
+        if not client_error:
+            breaker.record_failure(model)
+        log_event("llm_attempt_failed", request_id=request_id, model=model,
+                attempt=i, status=res.status, error_type=res.error_type)
+        if client_error:
+            break
+    
+    if res is None:   # усі моделі ланцюга в стані open — не викликали жодної
+        res = CallResult(ok=False, status=503, error_type="circuit_open",
+                        error="all routes open")
+
+    http_status = res.status
+    if not res.ok:
+        http_status = 503 if http_status in (200, 0) else http_status
+        error, error_type = res.error, res.error_type
+        log_event("llm_request_error", request_id=request_id,
+                status=res.status, error_type=error_type, error=error)
+        answer = HANDOFF_ANSWER if route_decision.handoff_on_failure else FALLBACK_GATEWAY_ANSWER
 
     # tool_call розбираємо ПІСЛЯ try: usage уже збережено, а зламані arguments
     # не перетворюють успішну відповідь моделі на «сервіс недоступний»
     if error is None:
-        tool_calls = message.get("tool_calls")
+        tool_calls = res.tool_calls
         if isinstance(tool_calls, list) and tool_calls and isinstance(tool_calls[0], dict):
             fn = tool_calls[0].get("function") or {}
             tool_call = fn.get("name")
             try:
                 tool_args = json.loads(fn.get("arguments") or "{}")
-            except ValueError as e:          # json.JSONDecodeError — підклас ValueError
+            except ValueError as e:
                 log_event("tool_args_unparsable", request_id=request_id,
                           tool=tool_call, error=repr(e))
-                tool_args = None             # run_tool відхилить як INVALID_ARGS
+                tool_args = None
 
-    # tools (W3): модель попросила інструмент → валідуємо, виконуємо, підклеюємо результат
+    # tools → валідуємо, виконуємо, підклеюємо результат
     if error is None and tool_call is not None:
-        tool_args = fill_missing_args(tool_call, tool_args, body.message)
-        idem_key = (action_key(body.conversation_id, tool_call, tool_args, body.message)
-                    if body.conversation_id else str(request_id))
-        outcome = await run_tool(tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
-        log_event("tool_executed", request_id=request_id, tool=tool_call,
-                  status=outcome.status.value,
-                  arg_keys=sorted(tool_args) if isinstance(tool_args, dict) else None)
-        if outcome.text:
-            answer += f" ({outcome.text})"
+        tool_args = fill_missing_args(tool_call, tool_args, message)
+        idem_key = action_key(body.conversation_id or request_id, tool_call, tool_args, message)
+        spec = TOOLS.get(tool_call)
+        if spec is not None and spec.requires_approval:
+            answer += f" ({await add_action_for_approve(spec, tool_args, idem_key, request_id)})"
+        else:
+            outcome = await run_tool(tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
+            log_event("tool_executed", request_id=request_id, tool=tool_call,
+                      status=outcome.status.value,
+                      arg_keys=sorted(tool_args) if isinstance(tool_args, dict) else None)
+            if outcome.text:
+                answer += f" ({outcome.text})"
 
     # кешуємо лише чисту успішну відповідь:
     if error is None and http_status == 200 and tool_call is None \
             and finish_reason == "stop" and answer:
+        if answered_model != route_decision.model:
+            key = cache_key(answered_model, system_prompt, message)
+
         await cache_set(app.state.redis, key, answer, CACHE_TTL_S)
 
     latency_ms = int((time.perf_counter() - started_at) * 1000)
-
-    cost_usd = calc_cost(route_decision.model, prompt_tokens, completion_tokens)
+    
+    log_model = answered_model or route_decision.model
+    cost_usd = calc_cost(log_model, prompt_tokens, completion_tokens)
 
     log_event(
         "llm_request",
         request_id=request_id,
-        model=route_decision.model,
+        model=log_model,
         resolved_model=resolved_model, #TO DO: change field names `model` and `resolved_model`
         tier=route_decision.tier.value,
         route_reason=route_decision.reason,
@@ -309,8 +354,8 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
     )
     async with app.state.db.connection() as conn:
         await db.log_request(
-            conn, request_id,
-            model=route_decision.model, 
+            conn, request_id, conversation_id,
+            model=log_model, 
             prompt_version=prompt_version,
             latency_ms=latency_ms, 
             finish_reason=finish_reason,
@@ -391,6 +436,79 @@ async def providers():
     return {"todo": "provider health"}
 
 
-@app.get("/approvals")  # W4: { pending: [ { id, action } ] }
-async def approvals():
-    return {"todo": "pending HITL approvals"}
+# ---------------------------------------------------------------------------
+# HITL (W4): єдиний гейт для дій з requires_approval
+# ---------------------------------------------------------------------------
+async def add_action_for_approve(spec, tool_args, idem_key: str, request_id) -> str:
+    """Замість виконання — заявка. Повертає текст, який дописуємо у відповідь чату.
+    Номера тікета тут бути не може: дія ще не сталася."""
+    problem = validate_args(spec, tool_args)
+    if problem:
+        log_event("tool_args_invalid", request_id=request_id, tool=spec.name, error=problem)
+        return spec.invalid_args_message
+
+    try:
+        async with app.state.db.connection() as conn:
+            approval_id, status, result = await approvals.create(
+                conn, action=spec.name, args=tool_args,
+                action_key=idem_key, request_id=request_id)
+    except psycopg.Error as e:
+        log_event("approval_create_failed", request_id=request_id, tool=spec.name, error=repr(e))
+        return "не вдалося передати заявку оператору, спробуйте трохи згодом"
+
+    log_event("approval_created" if status == "created" else "approval_deduplicated",
+              request_id=request_id, approval_id=approval_id, tool=spec.name, state=status)
+
+    if status == "approved":     # дію виконано — даємо апдейт з результатом
+        return f"це звернення вже опрацьовано: {result}"
+    if status == "executing":    # оператор підтвердив, дія саме виконується
+        return f"це звернення вже обробляється, id={approval_id}"
+    if status == "failed":       # підтвердили, але дія не вдалась / невідомо — до людини
+        log_event("approval_needs_human", request_id=request_id,
+                  approval_id=approval_id, result=result)
+        return f"{HANDOFF_ANSWER} (заявка {approval_id})"
+    if status == "rejected":     # оператор відмовив — кажемо клієнту чому
+        return f"на жаль, оператор відхилив це звернення: {result}"
+    return f"очікує підтвердження оператора, id={approval_id}"   # created | pending
+
+
+@app.get("/approvals")  # W4: { pending: [ { id, action, ... } ], done: [ { id, state, result, ... } ] }
+async def list_approvals():
+    async with app.state.db.connection() as conn:
+        return await approvals.snapshot(conn)
+
+
+@app.post("/approvals/{approval_id}/approve")
+async def approve(approval_id: str, x_actor: str | None = Header(default=None)):
+    async with app.state.db.connection() as conn:
+        claimed = await approvals.claim(conn, approval_id, x_actor)
+    if claimed is None:
+        log_event("approval_not_found", approval_id=approval_id, actor=x_actor)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="already done")
+
+    # 2) виконання незворотної дії живе ТІЛЬКИ тут, після людського «так»
+    outcome = await run_tool(claimed["action"], claimed["args"],
+                             idem_key=f"approval:{approval_id}",
+                             redis=app.state.redis, approved=True)
+    ok = outcome.status is ToolStatus.OK
+
+    # 3) результат лишається в заявці → видно в GET /approvals (done)
+    async with app.state.db.connection() as conn:
+        await approvals.finish(conn, approval_id, ok=ok, result=outcome.text)
+    log_event("approval_executed", approval_id=approval_id, request_id=claimed["request_id"],
+              tool=claimed["action"], actor=x_actor, status=outcome.status.value)
+    return {"id": approval_id, "state": "approved" if ok else "failed", "result": outcome.text}
+
+
+@app.post("/approvals/{approval_id}/reject")
+async def reject(approval_id: str, body: RejectIn,
+                 x_actor: str | None = Header(default=None)):
+    async with app.state.db.connection() as conn:
+        rejected = await approvals.reject(conn, approval_id, x_actor, body.reason)
+    if rejected is None:
+        # та сама відповідь, що й в approve: не підказуємо, які id існують
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="already done")
+    log_event("approval_rejected", approval_id=approval_id, request_id=rejected["request_id"],
+              tool=rejected["action"], actor=x_actor, reason=body.reason)
+    return {"id": approval_id, "state": "rejected", "reason": body.reason}
+

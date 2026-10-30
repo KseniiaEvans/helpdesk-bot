@@ -33,7 +33,7 @@ class BudgetMode(str, Enum):
 # Fallback — лише тут, у сервісі; у конфігу LiteLLM fallbacks не налаштовуємо.
 
 TIER_ROUTES: dict[Tier, tuple[str, ...]] = {
-    Tier.FAQ:        ("mock-mini",),
+    Tier.FAQ:        ("mock-mini", "mock-strong"),
     Tier.STANDARD:   ("mock-mini", "mock-strong"),  # fallback "вгору": дорожче, але якість не падає
     Tier.ESCALATION: ("mock-strong",),              # без деградації до mini → далі handoff людині
 }
@@ -58,10 +58,14 @@ FAQ_INTENTS: dict[str, tuple[str, ...]] = {
     "reset_password": ("скинути пароль", "забув пароль", "reset password"),
     "working_hours":  ("графік роботи", "години роботи", "working hours"),
     "delivery_time":  ("термін доставки", "скільки йде доставка"),
+    "return_policy": ("правила повернення", "як повернути", "return policy"),
+    "instruction": ("інструкція", "як користуватися", "instruction"),
 }
 
-ESCALATION_KEYWORDS = ("поверн", "терміново", "refund", "скарг")
+ESCALATION_STRONG = ("поверніть", "повернути гроші", "повернення коштів",
+                     "терміново", "refund", "скарг")
 
+ESCALATION_WEAK = ("поверн",)
 
 @dataclass(frozen=True)
 class RouteDecision:
@@ -83,15 +87,21 @@ class RouteDecision:
 
 
 def classify(text: str) -> tuple[Tier, str, str | None]:
-    # Порядок важливий: escalation перевіряється першою.
-    # "Забув пароль, і я подам до суду" має піти в escalation, а не в FAQ.
-    for kw in ESCALATION_KEYWORDS:
+    # Порядок важливий:
+    # 1) сильна ескалація — «Забув пароль, і я подам скаргу» → escalation, не FAQ;
+    # 2) FAQ — «Які правила повернення?» це питання, а не вимога повернути гроші;
+    # 3) слабка ескалація — решта «поверн…» (напр. «хочу повернути товар»).
+    for kw in ESCALATION_STRONG:
         if kw in text:
             return Tier.ESCALATION, f"escalation_kw:{kw}", None
 
     for intent, keywords in FAQ_INTENTS.items():
         if any(kw in text for kw in keywords):
             return Tier.FAQ, f"faq_intent:{intent}", intent
+
+    for kw in ESCALATION_WEAK:
+        if kw in text:
+            return Tier.ESCALATION, f"escalation_kw:{kw}", None
 
     return Tier.STANDARD, "default", None
 
