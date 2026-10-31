@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 
 FALLBACK_COUNTER_KEY = "stats:fallbacks"
 FAILURES_KEY = "stats:failures"
-FAILURE_REASONS = ("provider_429", "tool_timeout", "guardrail_block", "db_error")
+FAILURE_REASONS = ("provider_429", "tool_timeout", "guardrail_block", "db_error", "garbage_response")
 
 async def incr_fallback(redis: Redis) -> int:
     try:
@@ -19,13 +19,19 @@ async def incr_fallback(redis: Redis) -> int:
 
 async def count_fallback(redis: Redis) -> int:
     # кожен перехід до наступного елемента fallback-ланцюга;
-    # на W5 /observability віддасть це як fallback_events
     try:
-        return int(await redis.get(FALLBACK_COUNTER_KEY))
+        raw = await redis.get(FALLBACK_COUNTER_KEY)
     except Exception as e:
         log_event("stats_error", op="get", key=FALLBACK_COUNTER_KEY, error=repr(e))
         return 0
-
+    # ключа ще немає (жодного fallback після старту / flush) — це норма
+    if raw is None:
+        return 0
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as e:
+        log_event("stats_error", op="parse", key=FALLBACK_COUNTER_KEY, value=raw, error=repr(e))
+        return 0
 
 async def incr_failure(redis: Redis, reason: str) -> None:
     try:
@@ -55,7 +61,7 @@ async def get_stats(conn: AsyncConnection) -> tuple[str, str, str | None, str | 
             '''
             SELECT 
                 count(*) AS requests,
-                round(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)::numeric, 1) AS p95_ms,
+                round(percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms))::int AS p95_ms,
                 round(AVG(CASE WHEN status <> '200' THEN 1.0 ELSE 0 END) * 100, 1) AS error_rate_pct ,
                 round(AVG(CASE WHEN cache_status='hit' THEN 1.0 ELSE 0 END) * 100, 1) AS cache_hit_pct
             FROM requests 

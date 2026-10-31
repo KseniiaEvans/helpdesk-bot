@@ -29,7 +29,7 @@ from budget import BudgetPolicy, BudgetDecision
 from cache import cache_key, cache_get, cache_set, cache_count
 from stats import incr_fallback, count_fallback, get_stats, incr_failure, get_failures
 from tools import run_tool, action_key, fill_missing_args, validate_args, TOOLS, ToolStatus
-from guardrails import mask_pii, detect_injection, INJECTION_GUARD, INJECTION_REFUSAL
+from guardrails import mask_pii, detect_injection, is_garbage, INJECTION_GUARD, INJECTION_REFUSAL
 import approvals
 from gateway import call_gateway, CallResult
 import breaker
@@ -44,6 +44,9 @@ DB_CONN = os.getenv("DB_CONN", "host=postgres dbname=llmops user=llmops password
 DEFAULT_MODEL = os.getenv("MODEL", "mock")
 SUPPORT_ASSISTANT_PROMPT_NAME = os.getenv("SUPPORT_ASSISTANT_PROMPT_NAME", "support-system")
 HANDOFF_ANSWER = "Передаю ваше звернення оператору, з вами зв'яжуться найближчим часом."
+GARBAGE_ANSWER = ("Не вдалося сформувати змістовну відповідь на ваше питання. "
+                  "Переформулюйте його, будь ласка, або попросіть з'єднати з оператором.")
+
 
 CHEAP_MODEL_DEFAULT = "mock-mini"
 DAILY_BUDGET_USD = 5.0
@@ -296,6 +299,16 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         log_event("llm_request_error", request_id=request_id,
                 status=res.status, error_type=error_type, error=error)
         answer = HANDOFF_ANSWER if route_decision.handoff_on_failure else FALLBACK_GATEWAY_ANSWER
+
+    # output guardrail (W5): модель відповіла 200, але відповідь беззмістовна.
+    # Відповідь із tool_calls не перевіряємо: там content легітимно може бути порожнім.
+    if res.ok and not res.tool_calls and is_garbage(answer):
+        error, error_type = "meaningless model output", "garbage_response"
+        http_status = 502   # у таблиці requests рахується як помилка → видно в error rate
+        await incr_failure(app.state.redis, "garbage_response")
+        log_event("llm_garbage_response", request_id=request_id, model=answered_model,
+                  answer_len=len(answer or ""), finish_reason=finish_reason)
+        answer = HANDOFF_ANSWER if route_decision.handoff_on_failure else GARBAGE_ANSWER
 
     # tool_call розбираємо ПІСЛЯ try: usage уже збережено, а зламані arguments
     # не перетворюють успішну відповідь моделі на «сервіс недоступний»
