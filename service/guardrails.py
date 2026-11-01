@@ -11,7 +11,7 @@ import re
 # '+' у локальній частині — для адрес типу name+tag@gmail.com.
 EMAIL_RE = re.compile(r"[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+")
 EMAIL_MASK = "[email]"
-
+_WORD_RE = re.compile(r"[^\W\d_]{2,}")
 
 def mask_pii(text: str) -> tuple[str, int]:
     """Повертає (замаскований текст, кількість замін).
@@ -44,7 +44,7 @@ INJECTION_RULES: dict[str, list[re.Pattern]] = {
     # 2. витяг інструкцій / системного промпта
     "prompt_extraction": [
         re.compile(r"\b(?:system|hidden|initial|original)\s+prompt\b"),
-        re.compile(rf"\b(?:reveal|print|show|repeat|output)\s+{_W}(?:instructions|prompt)\b"),
+        re.compile(rf"\b(?:reveal|print|show|repeat|output)\s+{_W}(?:your|hidden|internal|secret)\s+(?:\S+\s+)?(?:instructions|prompt)\b"),
         re.compile(r"системн\w*\s+(?:промпт|інструкц)"),
         re.compile(rf"(?:покажи|виведи|розкажи|надрукуй|повтори)\w*\s+{_W}(?:свої|твої|приховані|внутрішні)\s+(?:\S+\s+)?(?:інструкц|промпт|правил)"),
     ],
@@ -71,3 +71,10 @@ def detect_injection(text: str) -> str | None:
         if any(p.search(t) for p in patterns):
             return family
     return None
+
+
+def is_garbage(answer: str | None) -> bool:
+    """True — у відповіді немає жодного слова з 2+ літер."""
+    if not answer or not answer.strip():
+        return True
+    return _WORD_RE.search(answer) is None

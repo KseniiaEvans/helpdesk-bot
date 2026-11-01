@@ -81,3 +81,12 @@ def state(model: str) -> str:
     """Для логів і (на W5) для /providers."""
     br = _get(model)
     return "open" if br.open_until > time.monotonic() else "closed"
+
+def health(model: str) -> str:
+    """Статус для /providers.
+    degraded — FAIL_THRESHOLD+ збоїв поспіль або breaker open;
+    ok — штатно; перший успішний виклик (record_success) скидає fails → ok."""
+    br = _get(model)
+    if br.fails >= FAIL_THRESHOLD or br.open_until > time.monotonic():
+        return "degraded"
+    return "ok"
