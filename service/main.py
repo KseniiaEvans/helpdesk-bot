@@ -353,7 +353,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         idem_key = action_key(body.conversation_id or request_id, tool_call, tool_args, message)
         spec = TOOLS.get(tool_call)
         if spec is not None and spec.requires_approval:
-            answer += f" ({await add_action_for_approve(spec, tool_args, idem_key, request_id)})"
+            answer += f" ({await add_action_for_approve(spec, tool_args, idem_key, request_id, body.conversation_id)})"
         else:
             outcome = await run_tool(tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
             log_event("tool_executed", request_id=request_id, tool=tool_call,
@@ -515,7 +515,7 @@ async def providers():
 # ---------------------------------------------------------------------------
 # HITL (W4): єдиний гейт для дій з requires_approval
 # ---------------------------------------------------------------------------
-async def add_action_for_approve(spec, tool_args, idem_key: str, request_id) -> str:
+async def add_action_for_approve(spec, tool_args, idem_key: str, request_id, conversation_id) -> str:
     """Замість виконання — заявка. Повертає текст, який дописуємо у відповідь чату.
     Номера тікета тут бути не може: дія ще не сталася."""
     problem = validate_args(spec, tool_args)
@@ -527,7 +527,7 @@ async def add_action_for_approve(spec, tool_args, idem_key: str, request_id) -> 
         async with app.state.db.connection() as conn:
             approval_id, status, result = await approvals.create(
                 conn, action=spec.name, args=tool_args,
-                action_key=idem_key, request_id=request_id)
+                action_key=idem_key, request_id=request_id, conversation_id=conversation_id)
     except psycopg.Error as e:
         log_event("approval_create_failed", request_id=request_id, tool=spec.name, error=repr(e))
         return "не вдалося передати заявку оператору, спробуйте трохи згодом"
@@ -589,3 +589,23 @@ async def reject(approval_id: str, body: RejectIn,
               tool=rejected["action"], actor=x_actor, reason=body.reason)
     return {"id": approval_id, "state": "rejected", "reason": body.reason}
 
+
+def _approval_update_text(a: dict) -> str:
+    if a["state"] == "approved":
+        return f"Заявку {a['id']} підтверджено оператором — {a['result']} створено"
+    if a["state"] == "rejected":
+        return f"Заявку {a['id']} відхилено оператором: {a['reject_reason']}"
+    if a["state"] == "expired":
+        return f"Заявку {a['id']} не опрацьовано вчасно. Напишіть, будь ласка, ще раз."
+    return f"{HANDOFF_ANSWER} (заявка {a['id']})"
+
+
+@app.get("/conversations/{conversation_id}/updates")
+async def conversation_updates(conversation_id: uuid.UUID):
+    async with app.state.db.connection() as conn:
+        snap = await approvals.for_conversation(conn, conversation_id)
+    return {
+        "open": snap["open"],
+        "updates": [{"id": a["id"], "state": a["state"], "text": _approval_update_text(a)}
+                    for a in snap["done"]],
+    }

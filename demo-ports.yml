@@ -7,7 +7,10 @@
 # версії він мовчки ігнорується, порти ДОДАЮТЬСЯ, і старий залишиться
 # зайнятим. Перевірка: docker compose config | docker port <контейнер>.
 services:
-  ui:      { ports: !override ["4300:4200"] }
-  service: { ports: !override ["8180:8080"] }
-  gateway: { ports: !override ["4100:4000"] }
-  postgres: { ports: !override ["25432:5432"] }   # 25432, а не 15432: override.example займає 15432 — інакше два стеки поруч конфліктують саме на postgres
+  ui:         { ports: !override ["4300:4200"] }
+  service:    { ports: !override ["8180:8080"] }
+  gateway:    { ports: !override ["4100:4000"] }
+  postgres:   { ports: !override ["25432:5432"] }   # 25432, а не 15432: override.example займає 15432 — інакше два стеки поруч конфліктують саме на postgres
+  redis:      { ports: !override ["26379:6379"] }
+  prometheus: { ports: !override ["19090:9090"] }
+  grafana:    { ports: !override ["13000:3000"] }
