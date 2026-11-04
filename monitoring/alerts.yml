@@ -1,0 +1,28 @@
+# No Alertmanager so alerts are only visible on localhost:9090/alerts
+groups:
+  - name: helpdesk
+    rules:
+      - alert: ServiceDown
+        expr: up{job="helpdesk-service"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Prometheus cannot scrape /metrics from the service"
+
+      - alert: RedisCountersUnavailable
+        expr: helpdesk_redis_counters_up == 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "/metrics responds, but Redis counters are unavailable"
+
+
+      - alert: HighFallbackRate
+        # >10% requests to /chat are falling back to the secondary provider in the last 5 minutes
+        expr: |
+          sum(rate(helpdesk_fallbacks_total[5m]))
+            / sum(rate(helpdesk_http_requests_total{route="/chat"}[5m])) > 0.1
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary_en: "High fallback rate: main provider is degrading"

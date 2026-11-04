@@ -33,6 +33,7 @@ from guardrails import mask_pii, detect_injection, is_garbage, INJECTION_GUARD, 
 import approvals
 from gateway import call_gateway, CallResult
 import breaker
+from metrics import CONTENT_TYPE_LATEST, observe_http, render_metrics
 
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
@@ -85,6 +86,26 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Helpdesk LLM service", version="0.1.0", lifespan=lifespan)
+
+
+# ---------------------------------------------------------------------------
+# metrics middleware (W6) — рахує кожен HTTP-запит для GET /metrics
+# ---------------------------------------------------------------------------
+@app.middleware("http")
+async def prometheus_middleware(request: Request, call_next):
+    if request.url.path == "/metrics":   # скрейпи Prometheus не рахуємо як трафік
+        return await call_next(request)
+    started = time.perf_counter()
+    status_code = 500                    # якщо виняток пролетить наскрізь — це 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        # FastAPI кладе знайдений роут у scope → беремо шаблон шляху, а не сирий URL
+        matched_route = request.scope.get("route")
+        observe_http(request.method, getattr(matched_route, "path", "unmatched"),
+                     status_code, time.perf_counter() - started)
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +300,9 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 
         if res.status == 429:
             await incr_failure(app.state.redis, "provider_429")
-        
+        elif res.status >= 500:
+            await incr_failure(app.state.redis, "provider_5xx")
+
         client_error = 400 <= res.status < 500 and res.status != 429
         if not client_error:
             breaker.record_failure(model)
@@ -402,6 +425,12 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.get("/metrics", include_in_schema=False)  # W6: текстовий формат Prometheus
+async def metrics():
+    body = await render_metrics(app.state.redis)
+    return Response(content=body, media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/observability")  # W5: { p95_ms, requests, cache_hit_pct, error_rate_pct, fallback_events }
