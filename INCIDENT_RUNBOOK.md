@@ -186,27 +186,83 @@ docker compose exec -T redis sh -c "redis-cli --scan --pattern 'resp:*' | xargs 
 | Крок | Що робимо |
 |---|---|
 | **Симптом** | Скарги на некоректні / беззмістовні відповіді, при цьому **Error rate** і **p95 latency** у нормі. |
-| **Підтвердження** | Яка версія промпта відповідала й коли її активували (команди нижче). Чи збігається початок скарг з активацією? Прогнати evals — чи ловлять вони регресію? |
-| **Дія** | Rollback промпта на попередню версію однією командою (нижче). |
+| **Підтвердження** | Яка версія промпта відповідала й коли її активували. Чи збігається початок скарг з активацією? Прогнати evals — чи ловлять вони регресію? |
+| **Дія** | Rollback промпта на попередню версію однією командою. |
 | **Перевірка відновлення** | У нових записах лога — попередня `prompt_version`; evals проходять поріг; скарги спадають. Кейс, на якому зламалось, — у `evals/golden.jsonl`. |
 
+### Відтворення (демо, ~5 хв)
+
+Як влаштована симуляція: mock-provider дає змістовні відповіді, лише коли
+system-промпт містить слово «support». У реєстрі є версія `v1`
+(«You are an assistant.») без нього — це «зламаний реліз». Робоча версія — `v2`.
+
+**Крок 0. Стек запущений** (сценарій 1, крок 0), змінні `SVC` / `GW` задані,
+залежності evals встановлені:
+
 ```bash
-# Підтвердження: версія в останніх записах і історія активацій
-docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT prompt_version, count(*), min(created_at)::time(0) AS first_seen FROM requests WHERE created_at > now() - interval '1 hour' GROUP BY prompt_version;"
-docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT activated_at::time(0), from_version, to_version, action, actor FROM prompt_activations ORDER BY activated_at DESC LIMIT 5;"
-curl -s $SVC/prompts
-
-# Evals проти запущеного стека (той самий поріг, що в CI)
+python -m venv .venv
+source .venv/bin/activate # Unix
+# .\.venv\Scripts\Activate.ps1 # Windows
 pip install -r evals/requirements.txt
-SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --threshold 19
+```
 
-# Дія: rollback на робочу версію (v2)
+**Крок 1. Базовий стан** — evals зелені, активна `v2`:
+
+```bash
+SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --threshold 19; echo "exit=$?"
+curl -s $SVC/prompts
+```
+
+Очікувано: `eval: 20/20 passed, threshold 19`, `exit=0`; `v2` — `active: true`.
+
+**Крок 2. Зламаний реліз** — активуємо `v1`:
+
+```bash
+curl -s -X POST $SVC/prompts/v1/activate -H "X-Actor: demo"
+```
+
+**Крок 3. Симптом** — звичайне запитання «Як скинути пароль?»:
+
+```bash
+curl -s -X POST $SVC/chat -H "Content-Type: application/json" -d '{"message":"Як скинути пароль?"}'
+curl -s $SVC/observability
+```
+
+Очікувано: відповідь «не знаю» з `"prompt_version": "v1"`. Кеш не рятує: текст
+промпта входить у ключ кешу, тож для `v1` це новий ключ. Error rate **не** росте —
+HTTP 200, формально все «успішно». Саме тому цей тип інциденту не видно на HTTP-метриках.
+
+**Крок 4. Підтвердження** — версія в лозі, історія активацій, evals:
+
+```bash
+docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT created_at::time(0) AS t, prompt_version, status, cache_status FROM requests ORDER BY created_at DESC LIMIT 5;"
+docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT activated_at::time(0) AS t, from_version, to_version, action, actor FROM prompt_activations ORDER BY activated_at DESC LIMIT 5;"
+SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --threshold 19; echo "exit=$?"
+```
+
+Очікувано: останні записи — `prompt_version = v1`; в історії активацій
+`v2 → v1`, `actor = demo`; evals **нижче порогу**, `exit=1`.
+
+**Крок 5. Дія** — rollback на `v2` однією командою (або кнопка «зробити активною»
+на картці **Prompt registry** в UI):
+
+```bash
 curl -s -X POST $SVC/prompts/v2/activate -H "X-Actor: oncall"
 ```
 
-Відтворити можна, активувавши зламану версію: `curl -s -X POST $SVC/prompts/v1/activate -H "X-Actor: demo"`
-→ evals падають нижче порогу → rollback командою вище → evals знову зелені.
-У UI те саме — кнопка «зробити активною» на картці **Prompt registry**.
+**Крок 6. Перевірка відновлення:**
+
+```bash
+curl -s -X POST $SVC/chat -H "Content-Type: application/json" -d '{"message":"Як скинути пароль?"}'
+SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --threshold 19; echo "exit=$?"
+docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT activated_at::time(0) AS t, from_version, to_version, actor FROM prompt_activations ORDER BY activated_at DESC LIMIT 1;"
+```
+
+Очікувано: відповідь по суті з `"prompt_version": "v2"`; `20/20 passed`, `exit=0`;
+остання активація `v1 → v2`, `actor = oncall`. → **Інцидент закрито.**
+
+> Функція `promote_prompt` пише в колонку `action` значення `promote` і для відкату:
+> відкат видно за парою `from_version → to_version` і `actor`.
 
 ---
 
@@ -215,15 +271,104 @@ curl -s -X POST $SVC/prompts/v2/activate -H "X-Actor: oncall"
 | Крок | Що робимо |
 |---|---|
 | **Симптом** | Плитка **Вартість сьогодні** росте швидше звичного / смужка бюджету наближається до ліміту (на 80% сервіс сам переходить в economy-режим, на 100% — hard stop із заготовленою відповіддю). |
-| **Підтвердження** | Три зрізи лога (нижче): яка модель, яка версія промпта, чи впав cache-hit. |
-| **Дія** | Залежно від причини: більше запитів пішло на `mock-strong` → перевірити routing (`route_reason`); виріс `avg prompt_tokens` після нової версії → rollback промпта (сценарій 2); впав cache-hit → перевірити Redis (`docker compose exec -T redis redis-cli ping`). |
-| **Перевірка відновлення** | Зрізи повернулися до звичних пропорцій; **Вартість сьогодні** росте у звичному темпі; **Cache-hit** повернувся до норми. |
+| **Підтвердження** | Зрізи лога за моделлю, версією промпта і cache-hit: що саме подорожчало. |
+| **Дія** | Залежно від причини: виріс `avg prompt_tokens` після нової версії → rollback промпта; більше запитів пішло на `mock-strong` → перевірити routing (`route_reason`); впав cache-hit → перевірити Redis (`docker compose exec -T redis redis-cli ping`). |
+| **Перевірка відновлення** | Нові запити — зі звичною вартістю; зріз за версією промпта показує повернення до норми; **Вартість сьогодні** росте у звичному темпі. |
+
+### Відтворення (демо, ~5 хв)
+
+Як влаштована симуляція: найчастіша причина росту витрат без зміни трафіку — «роздутий»
+промпт. Створюємо версію `v3`: той самий робочий промпт + ~40 000 символів
+«інструкцій». Mock рахує токени як `довжина / 4`, тож кожен запит отримує ~10 000
+prompt-токенів замість ~15 — вартість запиту зростає приблизно в 300 разів.
+
+**Крок 0. Стек запущений, активна `v2`.** Якщо демо вже проганяли на цьому
+стеку, запитання `hello …` лежать у кеші й не коштуватимуть нічого — тоді спершу
+`docker compose down -v && docker compose up --build -d` (або видаліть `resp:*`,
+сценарій 1, крок 6). Зафіксуйте вартість до початку:
 
 ```bash
-docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT model, count(*), sum(cost_usd) AS usd FROM requests WHERE created_at::date = CURRENT_DATE GROUP BY model ORDER BY usd DESC NULLS LAST;"
-docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT prompt_version, count(*), round(avg(prompt_tokens)) AS avg_prompt_tokens, sum(cost_usd) AS usd FROM requests WHERE created_at::date = CURRENT_DATE GROUP BY prompt_version;"
-docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT date_trunc('hour', created_at) AS h, count(*), round(avg(CASE WHEN cache_status='hit' THEN 1.0 ELSE 0 END)*100,1) AS cache_hit_pct, sum(cost_usd) AS usd FROM requests WHERE created_at > now() - interval '24 hours' GROUP BY h ORDER BY h;"
 curl -s $SVC/cost
+```
+
+**Крок 1. Нормальне навантаження** — 20 різних запитань на `v2` (різні тексти, щоб не влучати в кеш):
+
+```bash
+for i in $(seq 1 20); do curl -s -o /dev/null -X POST $SVC/chat -H "Content-Type: application/json" -d "{\"message\":\"hello $i\"}"; done
+curl -s $SVC/cost
+```
+
+Очікувано: `today_usd` майже не змінився (тисячні частки цента).
+
+**Крок 2. «Дорогий» реліз** — створюємо й активуємо `v3`:
+
+```bash
+docker compose exec -T postgres psql -U llmops -d llmops -c "INSERT INTO prompts (name, version, body, active) VALUES ('support-system', 'v3', 'You are a support assistant. Be concise and helpful. ' || repeat('Always follow the support policy. ', 1200), false) ON CONFLICT DO NOTHING;"
+curl -s -X POST $SVC/prompts/v3/activate -H "X-Actor: demo"
+```
+
+**Крок 3. Симптом** — той самий обсяг трафіку, нові запитання:
+
+```bash
+for i in $(seq 1 20); do curl -s -o /dev/null -X POST $SVC/chat -H "Content-Type: application/json" -d "{\"message\":\"hello again $i\"}"; done
+curl -s $SVC/cost
+```
+
+Очікувано: відповіді нормальні (промпт містить «support»), Error rate не змінюється,
+але `today_usd` виріс приблизно на **$0.03** — плитка **Вартість сьогодні** це показує.
+
+**Крок 4. Підтвердження** — зрізи лога:
+
+```bash
+docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT prompt_version, count(*), round(avg(prompt_tokens)) AS avg_prompt_tokens, sum(cost_usd) AS usd FROM requests WHERE created_at::date = CURRENT_DATE AND cache_status = 'miss' GROUP BY prompt_version ORDER BY usd DESC NULLS LAST;"
+docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT model, count(*), sum(cost_usd) AS usd FROM requests WHERE created_at::date = CURRENT_DATE GROUP BY model ORDER BY usd DESC NULLS LAST;"
+docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT date_trunc('hour', created_at) AS h, count(*), round(avg(CASE WHEN cache_status='hit' THEN 1.0 ELSE 0 END)*100,1) AS cache_hit_pct, sum(cost_usd) AS usd FROM requests WHERE created_at > now() - interval '24 hours' GROUP BY h ORDER BY h;"
+```
+
+Очікувано: у `v3` `avg_prompt_tokens` ≈ 10 000 проти десятків у `v2`, і майже вся
+сьогоднішня вартість — на `v3`. Модель та сама (`mock-mini`), cache-hit не впав —
+причина в промпті, а не в routing чи кеші.
+
+**Крок 5. Дія** — rollback на `v2`:
+
+```bash
+curl -s -X POST $SVC/prompts/v2/activate -H "X-Actor: oncall"
+```
+
+**Крок 6. Перевірка відновлення:**
+
+```bash
+for i in $(seq 1 5); do curl -s -o /dev/null -X POST $SVC/chat -H "Content-Type: application/json" -d "{\"message\":\"hello after $i\"}"; done
+docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT created_at::time(0) AS t, prompt_version, prompt_tokens, cost_usd FROM requests ORDER BY created_at DESC LIMIT 5;"
+curl -s $SVC/cost
+```
+
+Очікувано: нові записи — `v2`, `prompt_tokens` знову десятки, `cost_usd` — мільйонні
+частки долара; `today_usd` більше помітно не росте. → **Інцидент закрито.**
+Вартість, уже витрачена на `v3`, лишається в сьогоднішній сумі — відкат зупиняє ріст,
+а не повертає гроші.
+
+### Опційно: перевірка бюджетної політики (80% → economy)
+
+Щоб побачити реакцію сервісу на наближення до денного бюджету ($5), не витрачаючи
+тисячі запитів, додаємо в лог **одну синтетичний** дорогий запис, позначений `route_reason = demo_budget`:
+
+```bash
+docker compose exec -T postgres psql -U llmops -d llmops -c "INSERT INTO requests (request_id, model, status, cost_usd, route_reason) VALUES (gen_random_uuid(), 'synthetic', '200', 4.10, 'demo_budget');"
+curl -s $SVC/cost
+curl -s -o /dev/null -X POST $SVC/chat -H "Content-Type: application/json" -d '{"message":"hello budget"}'
+docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT created_at::time(0) AS t, budget_mode, budget_reason FROM requests WHERE route_reason <> 'demo_budget' ORDER BY created_at DESC LIMIT 1;"
+docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT day, threshold, spent_usd FROM budget_alerts ORDER BY created_at DESC LIMIT 1;"
+```
+
+Очікувано: плитка **Вартість сьогодні** ≈ $4.13 / $5.00; наступний запит іде з
+`budget_mode = economy` («spent 83% of daily budget» — точний відсоток залежить від уже витраченого); у `budget_alerts` — запис
+з порогом `0.80`.
+
+Прибрати синтетичний запис після демо (economy-режим вимкнеться з наступним запитом):
+
+```bash
+docker compose exec -T postgres psql -U llmops -d llmops -c "DELETE FROM requests WHERE route_reason = 'demo_budget';"
 ```
 
 ---
