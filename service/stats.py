@@ -7,7 +7,13 @@ from psycopg.types.json import Jsonb
 
 FALLBACK_COUNTER_KEY = "stats:fallbacks"
 FAILURES_KEY = "stats:failures"
-FAILURE_REASONS = ("provider_429", "tool_timeout", "guardrail_block", "db_error", "garbage_response")
+FAILURE_REASONS = ("provider_429", 
+                   "provider_5xx", 
+                   "tool_timeout", 
+                   "guardrail_block",
+                   "db_error", 
+                   "garbage_response"
+)
 
 async def incr_fallback(redis: Redis) -> int:
     try:

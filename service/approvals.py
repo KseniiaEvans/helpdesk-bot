@@ -25,16 +25,15 @@ async def _expire_stale(cur) -> None:
         log_event("approval_expired", approval_id=row["approval_id"], action=row["action"],
                   request_id=row["request_id"], ttl_s=APPROVAL_TTL_S)
 
-
-
+         
 async def create(conn: AsyncConnection, *, action: str, args: dict,
-                 action_key: str, request_id) -> tuple[str, str, str | None]:
+                 action_key: str, request_id, conversation_id) -> tuple[str, str, str | None]:
     """(id, status, result). status: created | pending | executing | approved | failed."""
     async with conn.cursor(row_factory=dict_row) as cur:
         await cur.execute(
-            "SELECT approval_id, status, result FROM create_approval(%s, %s, %s, %s, %s, %s, %s)",
+            "SELECT approval_id, status, result FROM create_approval(%s, %s, %s, %s, %s, %s, %s, %s)",
             (secrets.token_hex(4), action, Jsonb(args), action_key, request_id,
-             APPROVAL_TTL_S, DEDUP_WINDOW_S),
+             conversation_id, APPROVAL_TTL_S, DEDUP_WINDOW_S),
         )
         row = await cur.fetchone()
     if not row:
@@ -116,3 +115,27 @@ async def reject(conn: AsyncConnection, approval_id: str,
             (actor or "operator", reason, approval_id, APPROVAL_TTL_S),
         )
         return await cur.fetchone()
+
+
+async def for_conversation(conn: AsyncConnection, conversation_id) -> dict:
+    """Рішення по заявках цієї розмови + скільки ще відкритих (щоб UI знав, коли
+    перестати опитувати)."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            """
+            SELECT id, state, result, reject_reason, decided_at
+            FROM approvals
+            WHERE conversation_id = %s
+              AND state IN ('approved', 'failed', 'rejected', 'expired')
+            ORDER BY decided_at
+            """,
+            (conversation_id,),
+        )
+        done = await cur.fetchall()
+        await cur.execute(
+            """SELECT count(*) AS n FROM approvals
+               WHERE conversation_id = %s AND state IN ('pending', 'executing')""",
+            (conversation_id,),
+        )
+        open_n = (await cur.fetchone())["n"]
+    return {"done": done, "open": open_n}

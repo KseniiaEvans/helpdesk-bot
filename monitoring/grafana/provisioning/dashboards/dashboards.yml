@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: helpdesk
+    folder: Helpdesk
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true     # можна правити в UI; щоб зберегти — Export JSON і замінити файл
+    options:
+      path: /var/lib/grafana/dashboards

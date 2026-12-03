@@ -42,43 +42,32 @@ $$;
 
 
 CREATE OR REPLACE FUNCTION create_approval(
-    p_id              text,
-    p_action          text,
-    p_args            jsonb,
-    p_action_key      text,
-    p_request_id      uuid,
-    p_ttl_s           integer,
-    p_dedup_window_s  integer DEFAULT 86400
+    p_id text, p_action text, p_args jsonb, p_action_key text,
+    p_request_id uuid, p_conversation_id uuid,
+    p_ttl_s integer, p_dedup_window_s integer DEFAULT 86400
 )
 RETURNS TABLE (approval_id text, status text, result text)
-LANGUAGE plpgsql
-AS $$
+LANGUAGE plpgsql AS $$
 #variable_conflict use_column
-DECLARE
-    v_row approvals%ROWTYPE;
+DECLARE v_row approvals%ROWTYPE;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtext('approval:' || p_action_key));
-
     PERFORM expire_stale_approvals(p_ttl_s, p_action_key);
 
-    SELECT * INTO v_row
-    FROM approvals
+    SELECT * INTO v_row FROM approvals
     WHERE action_key = p_action_key
       AND (state IN ('pending', 'executing')
            OR (state IN ('approved', 'failed', 'rejected')
                AND decided_at > now() - make_interval(secs => p_dedup_window_s)))
-    ORDER BY created_at DESC
-    LIMIT 1;
+    ORDER BY created_at DESC LIMIT 1;
 
     IF FOUND THEN
-        RETURN QUERY SELECT v_row.id, v_row.state,
-                            coalesce(v_row.result, v_row.reject_reason);
+        RETURN QUERY SELECT v_row.id, v_row.state, coalesce(v_row.result, v_row.reject_reason);
         RETURN;
     END IF;
 
-    INSERT INTO approvals (id, action, args, action_key, request_id)
-    VALUES (p_id, p_action, p_args, p_action_key, p_request_id);
-
+    INSERT INTO approvals (id, action, args, action_key, request_id, conversation_id)
+    VALUES (p_id, p_action, p_args, p_action_key, p_request_id, p_conversation_id);
     RETURN QUERY SELECT p_id, 'created'::text, NULL::text;
 END;
 $$;

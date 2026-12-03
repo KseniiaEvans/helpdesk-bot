@@ -1,4 +1,4 @@
-import { Component } from '@angular/core';
+import { Component, OnDestroy } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -70,11 +70,13 @@ interface Msg {
     `,
   ],
 })
-export class ChatComponent {
+export class ChatComponent implements OnDestroy {
   messages: Msg[] = [{ role: 'bot', text: 'Вітаю! Чим можу допомогти?' }];
   conversationId = crypto.randomUUID();
   draft = '';
   busy = false;
+  private shown = new Set<string>();   // id заявок, про які вже написали в чат
+  private poll?: ReturnType<typeof setInterval>;
 
   constructor(private http: HttpClient) {}
 
@@ -89,11 +91,45 @@ export class ChatComponent {
       next: (r) => {
         this.messages.push({ role: 'bot', text: r.content, latency: r.latency_ms, tool: r.tool });
         this.busy = false;
+        if (r.tool === 'create_ticket') this.startPolling();
       },
       error: () => {
         this.messages.push({ role: 'bot', text: 'Помилка зʼєднання.' });
         this.busy = false;
       },
     });
+  }
+
+  // Після approve/reject у консолі результат має прийти в цей самий чат.
+  // Опитуємо лише поки в розмові є відкрита заявка (pending / executing).
+  private startPolling(): void {
+    if (this.poll) return;
+    this.poll = setInterval(() => this.checkUpdates(), 3000);
+  }
+
+  private checkUpdates(): void {
+    this.http
+      .get<{ open: number; updates: { id: string; text: string }[] }>(
+        '/api/conversations/' + this.conversationId + '/updates')
+      .subscribe({
+        next: (r) => {
+          for (const u of r.updates) {
+            if (this.shown.has(u.id)) continue;
+            this.shown.add(u.id);
+            this.messages.push({ role: 'bot', text: u.text });
+          }
+          if (r.open === 0) this.stopPolling();   // відкритих заявок немає — не опитуємо
+        },
+        error: () => {},   // тимчасова помилка — спробуємо на наступному тіку
+      });
+  }
+
+  private stopPolling(): void {
+    if (this.poll) clearInterval(this.poll);
+    this.poll = undefined;
+  }
+
+  ngOnDestroy(): void {
+    this.stopPolling();
   }
 }

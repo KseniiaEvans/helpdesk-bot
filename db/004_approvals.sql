@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     args        JSONB NOT NULL DEFAULT '{}'::jsonb,
     action_key  TEXT NOT NULL,
     request_id  UUID,
+    conversation_id UUID,
     state       TEXT NOT NULL DEFAULT 'pending'
                 CHECK (state IN ('pending', 'executing', 'approved', 'failed', 'expired', 'rejected')),
     result      TEXT,
@@ -31,3 +32,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_approvals_pending_action
 
 CREATE INDEX IF NOT EXISTS idx_approvals_state_created
     ON approvals (state, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_approvals_conversation
+    ON approvals (conversation_id)
+    WHERE conversation_id IS NOT NULL;

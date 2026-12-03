@@ -63,7 +63,7 @@ FAQ_INTENTS: dict[str, tuple[str, ...]] = {
 }
 
 ESCALATION_STRONG = ("поверніть", "повернути гроші", "повернення коштів",
-                     "терміново", "refund", "скарг")
+                     "терміново", "refund", "скарг", "urgent")
 
 ESCALATION_WEAK = ("поверн",)
 

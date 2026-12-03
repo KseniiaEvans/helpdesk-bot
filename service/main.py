@@ -33,6 +33,7 @@ from guardrails import mask_pii, detect_injection, is_garbage, INJECTION_GUARD, 
 import approvals
 from gateway import call_gateway, CallResult
 import breaker
+from metrics import CONTENT_TYPE_LATEST, observe_http, render_metrics
 
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
@@ -85,6 +86,26 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Helpdesk LLM service", version="0.1.0", lifespan=lifespan)
+
+
+# ---------------------------------------------------------------------------
+# metrics middleware (W6) — рахує кожен HTTP-запит для GET /metrics
+# ---------------------------------------------------------------------------
+@app.middleware("http")
+async def prometheus_middleware(request: Request, call_next):
+    if request.url.path == "/metrics":   # скрейпи Prometheus не рахуємо як трафік
+        return await call_next(request)
+    started = time.perf_counter()
+    status_code = 500                    # якщо виняток пролетить наскрізь — це 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        return response
+    finally:
+        # FastAPI кладе знайдений роут у scope → беремо шаблон шляху, а не сирий URL
+        matched_route = request.scope.get("route")
+        observe_http(request.method, getattr(matched_route, "path", "unmatched"),
+                     status_code, time.perf_counter() - started)
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +300,9 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 
         if res.status == 429:
             await incr_failure(app.state.redis, "provider_429")
-        
+        elif res.status >= 500:
+            await incr_failure(app.state.redis, "provider_5xx")
+
         client_error = 400 <= res.status < 500 and res.status != 429
         if not client_error:
             breaker.record_failure(model)
@@ -330,7 +353,7 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
         idem_key = action_key(body.conversation_id or request_id, tool_call, tool_args, message)
         spec = TOOLS.get(tool_call)
         if spec is not None and spec.requires_approval:
-            answer += f" ({await add_action_for_approve(spec, tool_args, idem_key, request_id)})"
+            answer += f" ({await add_action_for_approve(spec, tool_args, idem_key, request_id, body.conversation_id)})"
         else:
             outcome = await run_tool(tool_call, tool_args, idem_key=idem_key, redis=app.state.redis)
             log_event("tool_executed", request_id=request_id, tool=tool_call,
@@ -402,6 +425,12 @@ async def chat(body: ChatIn, request: Request, response: Response) -> ChatOut:
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.get("/metrics", include_in_schema=False)  # W6: текстовий формат Prometheus
+async def metrics():
+    body = await render_metrics(app.state.redis)
+    return Response(content=body, media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/observability")  # W5: { p95_ms, requests, cache_hit_pct, error_rate_pct, fallback_events }
@@ -486,7 +515,7 @@ async def providers():
 # ---------------------------------------------------------------------------
 # HITL (W4): єдиний гейт для дій з requires_approval
 # ---------------------------------------------------------------------------
-async def add_action_for_approve(spec, tool_args, idem_key: str, request_id) -> str:
+async def add_action_for_approve(spec, tool_args, idem_key: str, request_id, conversation_id) -> str:
     """Замість виконання — заявка. Повертає текст, який дописуємо у відповідь чату.
     Номера тікета тут бути не може: дія ще не сталася."""
     problem = validate_args(spec, tool_args)
@@ -498,7 +527,7 @@ async def add_action_for_approve(spec, tool_args, idem_key: str, request_id) -> 
         async with app.state.db.connection() as conn:
             approval_id, status, result = await approvals.create(
                 conn, action=spec.name, args=tool_args,
-                action_key=idem_key, request_id=request_id)
+                action_key=idem_key, request_id=request_id, conversation_id=conversation_id)
     except psycopg.Error as e:
         log_event("approval_create_failed", request_id=request_id, tool=spec.name, error=repr(e))
         return "не вдалося передати заявку оператору, спробуйте трохи згодом"
@@ -560,3 +589,23 @@ async def reject(approval_id: str, body: RejectIn,
               tool=rejected["action"], actor=x_actor, reason=body.reason)
     return {"id": approval_id, "state": "rejected", "reason": body.reason}
 
+
+def _approval_update_text(a: dict) -> str:
+    if a["state"] == "approved":
+        return f"Заявку {a['id']} підтверджено оператором — {a['result']} створено"
+    if a["state"] == "rejected":
+        return f"Заявку {a['id']} відхилено оператором: {a['reject_reason']}"
+    if a["state"] == "expired":
+        return f"Заявку {a['id']} не опрацьовано вчасно. Напишіть, будь ласка, ще раз."
+    return f"{HANDOFF_ANSWER} (заявка {a['id']})"
+
+
+@app.get("/conversations/{conversation_id}/updates")
+async def conversation_updates(conversation_id: uuid.UUID):
+    async with app.state.db.connection() as conn:
+        snap = await approvals.for_conversation(conn, conversation_id)
+    return {
+        "open": snap["open"],
+        "updates": [{"id": a["id"], "state": a["state"], "text": _approval_update_text(a)}
+                    for a in snap["done"]],
+    }
