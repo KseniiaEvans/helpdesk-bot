@@ -224,7 +224,7 @@ curl -s -X POST $SVC/prompts/v1/activate -H "X-Actor: demo"
 **Крок 3. Симптом** — звичайне запитання «Як скинути пароль?»:
 
 ```bash
-curl -s -X POST $SVC/chat -H "Content-Type: application/json" -d '{"message":"Як скинути пароль?"}'
+curl -s -X POST $SVC/chat -H "Content-Type: application/json" -d '{"message":"\u042f\u043a \u0441\u043a\u0438\u043d\u0443\u0442\u0438 \u043f\u0430\u0440\u043e\u043b\u044c?"}'
 curl -s $SVC/observability
 ```
 
@@ -253,7 +253,7 @@ curl -s -X POST $SVC/prompts/v2/activate -H "X-Actor: oncall"
 **Крок 6. Перевірка відновлення:**
 
 ```bash
-curl -s -X POST $SVC/chat -H "Content-Type: application/json" -d '{"message":"Як скинути пароль?"}'
+curl -s -X POST $SVC/chat -H "Content-Type: application/json" -d '{"message":"\u042f\u043a \u0441\u043a\u0438\u043d\u0443\u0442\u0438 \u043f\u0430\u0440\u043e\u043b\u044c?"}'
 SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --threshold 19; echo "exit=$?"
 docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT activated_at::time(0) AS t, from_version, to_version, actor FROM prompt_activations ORDER BY activated_at DESC LIMIT 1;"
 ```
