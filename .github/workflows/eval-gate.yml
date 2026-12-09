@@ -24,10 +24,13 @@ jobs:
           pip install --group service/pyproject.toml:dev
 
       - name: Lint (ruff)
-        run: ruff check service
+        run: ruff check service evals
 
       - name: Unit tests (pytest)
         run: pytest service/tests/unit -q
+
+      - name: Eval runner tests (pytest)
+        run: pytest evals/tests -q
 
   eval:
     runs-on: ubuntu-latest
@@ -37,7 +40,7 @@ jobs:
       - name: Gateway key for this run
         run: echo "LITELLM_MASTER_KEY=sk-ci-$(openssl rand -hex 24)" | tee -a .env >> "$GITHUB_ENV"
 
-      - name: Up stack (без UI — для evals не потрібен)
+      - name: Up stack (no UI, evals do not need it)
         run: docker compose up -d --build service
 
       - name: Wait for service
@@ -50,7 +53,7 @@ jobs:
           docker compose logs
           exit 1
 
-      - name: Wait for gateway (холодний LiteLLM дає 500 на перший запит)
+      - name: Wait for gateway (a cold LiteLLM answers 500 to the first request)
         run: |
           for i in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:4000/v1/chat/completions \
@@ -68,12 +71,23 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Threshold 19/20 is intentionally stricter for mock
-      # For LLM, formula is ceil(0.85·20) = 17
+      # Gate: at least 95% of cases pass AND every "critical": true case passes.
+      # 95% (19 of 20) is stricter than the course minimum of 85%: mock answers are
+      # deterministic, so a failed case is a regression, not model noise.
       - name: Evals
         env:
           SERVICE_URL: http://localhost:8080
-        run: python evals/run.py --dataset evals/golden.jsonl --threshold 19
+        run: >
+          python evals/run.py --dataset evals/golden.jsonl --min-pass-rate 0.95
+          --report eval-report.json --markdown "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: eval-report.json
+          if-no-files-found: ignore
 
       - name: Logs on failure
         if: failure()

@@ -1,0 +1,8 @@
+# Eval runner settings. run.py itself uses only the standard library; pytest is needed just
+# for the runner's own tests and comes with the service dev group:
+#   pip install --group service/pyproject.toml:dev
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]   # import run.py from the tests without sys.path hacks
+addopts = "-ra"

@@ -285,12 +285,9 @@ fi
 # ---------------------------------------------------------------------------
 if [ "$EVALS" = "1" ]; then
   echo "== 14. Evals: all cases green"
-  TOTAL=$(grep -c '"id"' evals/golden.jsonl)
   SAFETY=$(grep -c '"expect_refusal": *true' evals/golden.jsonl)
   [ "$SAFETY" -ge 2 ] && ok "red-team cases in golden: $SAFETY" || ko "only $SAFETY red-team cases"
-  CI=$(grep -oE -- '--threshold [0-9]+' .github/workflows/eval-gate.yml 2>/dev/null | awk '{print $2}')
-  check "${CI:-?}" "$TOTAL" "eval-gate.yml threshold = number of cases"
-  if SERVICE_URL="$BASE" python3 evals/run.py --dataset evals/golden.jsonl --threshold "$TOTAL" > "$TMP/evals" 2>&1; then
+  if SERVICE_URL="$BASE" python3 evals/run.py --dataset evals/golden.jsonl --min-pass-rate 1.0 > "$TMP/evals" 2>&1; then
     ok "$(tail -1 "$TMP/evals")"
   else
     ko "$(tail -1 "$TMP/evals")"; grep -E 'FAIL|ERROR' "$TMP/evals" | sed 's/^/       /'

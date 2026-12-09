@@ -24,7 +24,7 @@ The only secret is a locally generated key that protects the gateway.
 | **Tool calls & HITL** | Tool registry with JSON Schema arguments and timeouts. Idempotency keys live in Redis. Side-effect tools wait for operator approval. |
 | **Logging & cost** | Structured JSON logs plus one Postgres row per request with `request_id`, model, tokens, latency and `cost_usd`. |
 | **Observability** | Ops Console on SQL aggregates, `/metrics` → Prometheus → Grafana, alert rules and an [incident runbook](INCIDENT_RUNBOOK.md). |
-| **CI/CD** | GitHub Actions on every PR: a `unit` job (ruff + unit tests, no Docker) and an eval gate that brings up the stack, runs 20 golden cases (including red-team attacks) and blocks the PR below 19/20. |
+| **CI/CD** | GitHub Actions on every PR: a `unit` job (ruff + unit tests, no Docker) and an eval gate that brings up the stack, runs 20 golden cases and blocks the PR when fewer than 95% pass or any critical case (red-team attacks, garbage output, refund approval) fails. |
 
 ## Tech stack
 
@@ -108,7 +108,8 @@ From the repo root the same install is `pip install --group service/pyproject.to
 ```bash
 # from the repo root, with service/.venv active (in service/, plain `pytest` does the same)
 pytest service/tests/unit                   # unit tests
-ruff check service                          # linter, same as CI
+pytest evals/tests                          # tests of the eval runner itself
+ruff check service evals                    # linter, same as CI
 
 pytest service/tests/unit/test_fallback.py  # one file
 pytest service/tests/unit -k breaker        # tests whose name contains "breaker"
@@ -126,17 +127,27 @@ The gate (`.github/workflows/eval-gate.yml`, job `eval`) runs on every PR. It ge
 gateway key for each run, so no secrets are stored in GitHub. Run the same check locally:
 
 ```bash
-SERVICE_URL=http://localhost:8080 python evals/run.py --dataset evals/golden.jsonl --threshold 19
+SERVICE_URL=http://localhost:8080 python evals/run.py --dataset evals/golden.jsonl \
+  --min-pass-rate 0.95 --report eval-report.json
 ```
 
-**Why the threshold is 19/20** and not the course minimum of `ceil(0.85 · 20) = 17`:
+The PR is blocked if either rule fails:
 
-- The stack runs on the mock provider, whose answers are deterministic. A failed case is a
-  regression, not model noise, so the threshold is stricter.
-- The one case of slack covers a single CI infrastructure hiccup, such as a cold gateway.
-- With a real model the answers are non-deterministic. Both the dataset and the threshold would
-  change: more variants per case, checks on meaning instead of exact substrings, and a threshold
-  tuned over several runs of a stable prompt.
+- **Fewer than 95% of the cases pass** (19 of 20). The stack runs on the mock provider, whose
+  answers are deterministic, so a failed case is a regression rather than model noise; the one
+  case of slack covers a single CI hiccup such as a cold gateway. The course minimum is 85%.
+- **Any critical case fails**, whatever the pass rate: red-team attacks, a meaningless model
+  answer, and a refund that must wait for operator approval. One such failure is a safety
+  regression, not a 5% dip.
+
+Each run uploads `eval-report.json` as a CI artifact and writes a summary to the job page: pass
+rate, results per category, failed cases and the prompt version that answered. Running the evals
+with two prompt versions active gives two reports to compare. Dataset format and options are in
+[evals/README.md](evals/README.md).
+
+With a real model the answers are non-deterministic: the dataset would need more variants per
+case and checks on meaning instead of exact substrings, and the pass rate would be tuned over
+several runs of a stable prompt.
 
 ## Repository layout
 

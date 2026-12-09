@@ -285,7 +285,7 @@ Eval прогоняє кейси з `golden.jsonl` через сервіс і р
 docker run --rm --network helpdesk-bot_default \
   -e SERVICE_URL=http://service:8080 -e PYTHONUTF8=1 \
   -v "$(pwd)/evals:/e:ro" python:3.12-slim \
-  python /e/run.py --dataset /e/golden.jsonl --threshold 19
+  python /e/run.py --dataset /e/golden.jsonl --min-pass-rate 0.95
 ```
 
 `<project>` — префікс мережі (звичайно ім'я папки; глянь `docker network ls`).
@@ -300,7 +300,7 @@ docker run --rm --network helpdesk-bot_default \
 MSYS_NO_PATHCONV=1 docker run --rm --network <project>_default \
   -e SERVICE_URL=http://service:8080 -e PYTHONUTF8=1 \
   -v "$(pwd -W)/evals:/e:ro" python:3.12-slim \
-  python /e/run.py --dataset /e/golden.jsonl --threshold 19
+  python /e/run.py --dataset /e/golden.jsonl --min-pass-rate 0.95
 ```
 
 `MSYS_NO_PATHCONV=1` захищає шляхи-аргументи контейнера, а `$(pwd -W)` дає
@@ -310,15 +310,18 @@ Windows-шлях джерела монтування, який Docker Desktop р
 Або з хоста (якщо `8080` вільний і без проксі):
 
 ```bash
-SERVICE_URL=http://localhost:8080 python evals/run.py --dataset evals/golden.jsonl --threshold 19
+SERVICE_URL=http://localhost:8080 python evals/run.py --dataset evals/golden.jsonl --min-pass-rate 0.95
 ```
 
 ```powershell
 # PowerShell-варіант того самого
-$env:SERVICE_URL="http://localhost:8080"; python evals/run.py --dataset evals/golden.jsonl --threshold 19
+$env:SERVICE_URL="http://localhost:8080"; python evals/run.py --dataset evals/golden.jsonl --min-pass-rate 0.95
 ```
 
-Вихід: `eval: 20/20 passed, threshold 19`, код виходу `0` (green) або `1` (red).
+Останній рядок виводу — вердикт, напр. `eval: 20/20 passed (100%), required 19 (95%), critical failures: none → PASS`;
+код виходу `0` (green) або `1` (red). Гейт червоний і тоді, коли впав хоч один кейс із
+`"critical": true` (red-team, сміттєва відповідь, повернення коштів), навіть якщо загальний
+відсоток вище порогу. Формат датасету й опції — у [evals/README.md](evals/README.md).
 
 **Як гейт ловить регресію:** сервіс шле system-промпт зі словом «support» → mock віддає
 канонічні відповіді → evals зелені. Зламай промпт (прибери «support») → mock почне

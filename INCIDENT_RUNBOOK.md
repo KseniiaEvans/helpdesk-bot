@@ -212,11 +212,12 @@ pip install -r evals/requirements.txt
 **Крок 1. Базовий стан** — evals зелені, активна `v2`:
 
 ```bash
-SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --threshold 19; echo "exit=$?"
+SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --min-pass-rate 0.95; echo "exit=$?"
 curl -s $SVC/prompts
 ```
 
-Очікувано: `eval: 20/20 passed, threshold 19`, `exit=0`; `v2` — `active: true`.
+Очікувано: останній рядок `eval: 20/20 passed (100%), required 19 (95%), critical failures: none → PASS`,
+`exit=0`; `v2` — `active: true`.
 
 **Крок 2. Зламаний реліз** — активуємо `v1`:
 
@@ -240,7 +241,7 @@ HTTP 200, формально все «успішно». Саме тому цей
 ```bash
 docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT created_at::time(0) AS t, prompt_version, status, cache_status FROM requests ORDER BY created_at DESC LIMIT 5;"
 docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT activated_at::time(0) AS t, from_version, to_version, action, actor FROM prompt_activations ORDER BY activated_at DESC LIMIT 5;"
-SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --threshold 19; echo "exit=$?"
+SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --min-pass-rate 0.95; echo "exit=$?"
 ```
 
 Очікувано: останні записи — `prompt_version = v1`; в історії активацій
@@ -257,7 +258,7 @@ curl -s -X POST $SVC/prompts/v2/activate -H "X-Actor: oncall"
 
 ```bash
 curl -s -X POST $SVC/chat -H "Content-Type: application/json" -d '{"message":"\u042f\u043a \u0441\u043a\u0438\u043d\u0443\u0442\u0438 \u043f\u0430\u0440\u043e\u043b\u044c?"}'
-SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --threshold 19; echo "exit=$?"
+SERVICE_URL=$SVC python evals/run.py --dataset evals/golden.jsonl --min-pass-rate 0.95; echo "exit=$?"
 docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT activated_at::time(0) AS t, from_version, to_version, actor FROM prompt_activations ORDER BY activated_at DESC LIMIT 1;"
 ```
 
