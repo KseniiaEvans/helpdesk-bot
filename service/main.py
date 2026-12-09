@@ -3,13 +3,11 @@
 # MODEL=mock — дефолт, грошей не треба. MODEL=gpt-5-mini або claude-haiku + ключ у gateway/.env — реальна модель.
 
 import json
-import logging
 import os
 import time
 import uuid
 from pydantic import BaseModel, Field
 from contextlib import asynccontextmanager
-from datetime import date
 from decimal import Decimal
 from redis.asyncio import Redis
 

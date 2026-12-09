@@ -24,7 +24,7 @@ The only secret is a locally generated key that protects the gateway.
 | **Tool calls & HITL** | Tool registry with JSON Schema arguments and timeouts. Idempotency keys live in Redis. Side-effect tools wait for operator approval. |
 | **Logging & cost** | Structured JSON logs plus one Postgres row per request with `request_id`, model, tokens, latency and `cost_usd`. |
 | **Observability** | Ops Console on SQL aggregates, `/metrics` → Prometheus → Grafana, alert rules and an [incident runbook](INCIDENT_RUNBOOK.md). |
-| **CI/CD** | GitHub Actions eval gate: brings up the stack, runs 20 golden cases (including red-team attacks) and blocks the PR below 19/20. |
+| **CI/CD** | GitHub Actions on every PR: a `unit` job (ruff + unit tests, no Docker) and an eval gate that brings up the stack, runs 20 golden cases (including red-team attacks) and blocks the PR below 19/20. |
 
 ## Tech stack
 
@@ -36,7 +36,7 @@ The only secret is a locally generated key that protects the gateway.
 | Data | PostgreSQL 16 (PL/pgSQL functions, advisory locks), psycopg 3, Redis 7 |
 | Observability | Prometheus, Grafana, prometheus-client, structured JSON logs |
 | UI | Angular 17, TypeScript |
-| Quality & delivery | Python eval runner, pytest, GitHub Actions, Docker, Docker Compose |
+| Quality & delivery | Python eval runner, pytest, ruff, GitHub Actions, Docker, Docker Compose |
 | Optional | Ollama (local embeddings for semantic-cache experiments) |
 
 ## Quick start
@@ -77,6 +77,49 @@ it, `docker compose up` stops with `set LITELLM_MASTER_KEY in .env`. Provider ke
 Provider outage, quality regression and cost spike scenarios are in the
 [incident runbook](INCIDENT_RUNBOOK.md).
 
+## Tests
+
+| Layer | What it checks | Where | Needs |
+|---|---|---|---|
+| Unit | Control-plane logic: routing, budget, fallback, circuit breaker, cache, guardrails, tools, HITL, metrics | `service/tests/unit/` | Python only, no Docker |
+| Smoke | The running stack end to end: cache and tools, reliability, safety | `tests/smoke/` | `docker compose up -d` |
+| Evals | Answer quality on the golden dataset | `evals/` | `docker compose up -d` |
+
+CI runs two jobs on every PR: `unit` (ruff + unit tests) and `eval` (the whole stack + evals).
+
+### Local environment
+
+Service dependencies live in `service/pyproject.toml` as dependency groups: `runtime` is what
+the Docker image installs, `dev` adds pytest and ruff on top. Installing groups needs pip 25.1+.
+
+```bash
+cd service
+python3 -m venv .venv                       # Python 3.12, as in CI and the Docker image
+source .venv/bin/activate                   # Windows: .venv\Scripts\Activate.ps1
+python -m pip install --upgrade "pip>=25.1"
+pip install --group dev
+```
+
+Run `pip install --group dev` again whenever dependencies change in `pyproject.toml`.
+From the repo root the same install is `pip install --group service/pyproject.toml:dev`.
+
+### Run
+
+```bash
+# from the repo root, with service/.venv active (in service/, plain `pytest` does the same)
+pytest service/tests/unit                   # unit tests
+ruff check service                          # linter, same as CI
+
+pytest service/tests/unit/test_fallback.py  # one file
+pytest service/tests/unit -k breaker        # tests whose name contains "breaker"
+pytest service/tests/unit -x -v             # stop at the first failure, show test names
+
+# with the stack running
+bash tests/smoke/reliability.sh             # also cache_and_tools.sh and safety.sh
+```
+
+Evals run the same way as in CI, see [Eval gate](#eval-gate).
+
 ## Eval gate
 
 The gate (`.github/workflows/eval-gate.yml`, job `eval`) runs on every PR. It generates a throwaway
@@ -98,11 +141,13 @@ SERVICE_URL=http://localhost:8080 python evals/run.py --dataset evals/golden.jso
 ## Repository layout
 
 ```
-service/         FastAPI control plane: router, cache, breaker, guardrails, tools, approvals, metrics
+service/         FastAPI control plane: router, cache, breaker, guardrails, tools, approvals, metrics;
+                 dependencies in pyproject.toml, unit tests in tests/unit/
 gateway/         LiteLLM config: models and provider keys
 mock-provider/   .NET mock LLM with failure injection (503, 429, delay, garbage)
 db/              Postgres schema, seed data, SQL functions
 evals/           golden dataset and eval runner
+tests/smoke/     checks against the running stack
 monitoring/      Prometheus config, alert rules, Grafana dashboard
 ui/              Angular chat and Ops Console
 docs/            architecture diagram, failure scenarios

@@ -1,0 +1,36 @@
+# Service settings in one place: dependencies and test configuration.
+#
+# The service is an application, not a library, so there is no [project] table or build
+# step: dependencies are PEP 735 dependency groups that pip (>= 25.1) installs directly.
+#
+#   pip install --group runtime    # what the Docker image needs
+#   pip install --group dev        # runtime + tests and linter (local dev, CI)
+#
+# From the repo root, point pip at this file: pip install --group service/pyproject.toml:dev
+
+[dependency-groups]
+runtime = [
+    "fastapi==0.115.0",
+    "uvicorn[standard]==0.30.6",
+    "httpx==0.27.2",
+    "psycopg[binary]==3.2.3",
+    "psycopg-pool==3.3.3",
+    "redis==5.2.1",
+    "prometheus-client==0.21.1",
+]
+dev = [
+    { include-group = "runtime" },
+    "pytest==8.3.3",
+    "ruff==0.8.4",
+]
+
+# pytest finds this file when run from the repo root too (e.g. `pytest service/tests/unit`),
+# so service modules import the same way everywhere.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]   # import service modules (main, router, tools, ...) without sys.path hacks
+addopts = "-ra"
+filterwarnings = [
+    # starlette 0.38's TestClient touches a deprecated anyio alias; goes away with the FastAPI upgrade
+    "ignore:The anyio.abc.BlockingPortal alias is deprecated:DeprecationWarning",
+]

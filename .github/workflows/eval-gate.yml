@@ -5,6 +5,30 @@ on:
   pull_request:
 
 jobs:
+  # Cheap checks without Docker: lint + unit tests (fallback, breaker, cache, HITL).
+  # Runs in parallel with `eval`; make both required checks in branch protection.
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: service/pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install pip==25.3   # --group (PEP 735) needs pip >= 25.1
+          pip install --group service/pyproject.toml:dev
+
+      - name: Lint (ruff)
+        run: ruff check service
+
+      - name: Unit tests (pytest)
+        run: pytest service/tests/unit -q
+
   eval:
     runs-on: ubuntu-latest
     steps:
@@ -43,11 +67,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      # поріг 19/20 — свідомо суворіший за мінімум hw5 (ceil(0.85·20) = 17):
-      # на mock відповіді детерміновані, тож будь-яке падіння — регресія, а не флейк.
-      # Запас у 1 кейс — на одиничний збій інфраструктури CI. Пояснення — у README.
-      # Той самий поріг — у локальній команді (GETTING_STARTED.md).
 
       # Threshold 19/20 is intentionally stricter for mock
       # For LLM, formula is ceil(0.85·20) = 17

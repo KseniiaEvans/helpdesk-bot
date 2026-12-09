@@ -18,7 +18,7 @@ export SVC=http://localhost:8080
 export GW=http://localhost:4000
 
 # ключ gateway — з кореневого .env (створюється один раз, див. README → Quick start)
-export LITELLM_MASTER_KEY=$(grep '^LITELLM_MASTER_KEY=' .env | cut -d= -f2-)
+export LITELLM_MASTER_KEY=$(sed -nE 's/^LITELLM_MASTER_KEY=([^[:space:]#]+).*/\1/p' .env)
 ```
 
 > Якщо стек піднятий з `demo-ports.yml`, підставте зсунуті порти — це єдина

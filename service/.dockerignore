@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 .env
+# tests and dev tooling stay out of the production image
+tests/
+.ruff_cache/
+.pytest_cache/

@@ -3,7 +3,6 @@ from redis.asyncio import Redis
 from logger import log_event
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
 
 FALLBACK_COUNTER_KEY = "stats:fallbacks"
 FAILURES_KEY = "stats:failures"

@@ -62,7 +62,7 @@ async def get_prompts(conn: AsyncConnection) -> list[dict]:
 
 async def get_cost_usd_today(conn: AsyncConnection) -> list[dict]:
     async with conn.cursor(row_factory=dict_row) as cur:
-        today = await cur.execute(
+        await cur.execute(
             """
             SELECT SUM(cost_usd) AS cost_usd
             FROM requests
