@@ -1,6 +1,6 @@
 name: eval-gate
-# Шаблон для студентського репозиторію (корінь = вміст starter/).
-# Піднімає стек, ганяє evals проти сервісу, блокує regression на pull request.
+
+# Up stack, run evals against the service, block regression on pull request
 on:
   pull_request:
 
@@ -48,6 +48,9 @@ jobs:
       # на mock відповіді детерміновані, тож будь-яке падіння — регресія, а не флейк.
       # Запас у 1 кейс — на одиничний збій інфраструктури CI. Пояснення — у README.
       # Той самий поріг — у локальній команді (GETTING_STARTED.md).
+
+      # Threshold 19/20 is intentionally stricter for mock
+      # For LLM, formula is ceil(0.85·20) = 17
       - name: Evals
         env:
           SERVICE_URL: http://localhost:8080

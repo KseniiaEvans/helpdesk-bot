@@ -13,13 +13,12 @@
 # (наприклад, localhost:18080 замість localhost:8080).
 services:
   ui:
-    ports: !override ["14200:4200"]
+    ports: !override ["127.0.0.1:14200:4200"]
   service:
-    ports: !override ["18080:8080"]
+    ports: !override ["127.0.0.1:18080:8080"]
   gateway:
-    ports: !override ["14000:4000"]
+    ports: !override ["127.0.0.1:14000:4000"]
   postgres:
-    ports: !override ["15432:5432"]
-  # redis піднімається лише з профілем advanced — розкоментуй, якщо 6379 зайнятий
-  # redis:
-  #   ports: !override ["16379:6379"]
+    ports: !override ["127.0.0.1:15432:5432"]
+  redis:
+    ports: !override ["127.0.0.1:16379:6379"]
