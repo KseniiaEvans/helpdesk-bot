@@ -4,6 +4,7 @@ from psycopg.rows import dict_row
 import uuid
 from decimal import Decimal
 import os
+from app.config import APP_VERSION
 from app.observability.logger import log_event
 
 FALLBACK_VERSION = os.getenv("FALLBACK_VERSION", "none")
@@ -100,14 +101,17 @@ async def log_request(
 ) -> None:
     try:
         async with conn.cursor(row_factory=dict_row) as cur:
+            # app_version is not a parameter: it is the same for every row this process writes
             await cur.execute(
                 "INSERT INTO requests (request_id, conversation_id, model, prompt_version, latency_ms, finish_reason, "
                 "prompt_tokens, completion_tokens, cost_usd, status, "
-                "tier, route_reason, intent, resolved_model, budget_mode, budget_reason, cache_status) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                "tier, route_reason, intent, resolved_model, budget_mode, budget_reason, cache_status, "
+                "app_version) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                 (request_id, conversation_id, model, prompt_version, latency_ms, finish_reason,
                  prompt_tokens, completion_tokens, cost_usd, str(http_status) if http_status is not None else None,
-                 tier, route_reason, intent, resolved_model, budget_mode, budget_reason, cache_status),
+                 tier, route_reason, intent, resolved_model, budget_mode, budget_reason, cache_status,
+                 APP_VERSION),
             )
     except Exception as e:
         log_event("log_request_failed", request_id=request_id, error=repr(e))  # не валимо запит через лог

@@ -5,7 +5,11 @@ services:
     depends_on: [service]
 
   service:
-    build: ./service
+    build:
+      context: ./service
+      args:
+        # git SHA in every log event: APP_VERSION=$(git rev-parse --short HEAD) docker compose up -d --build
+        APP_VERSION: ${APP_VERSION:-dev}
     ports: ["127.0.0.1:8080:8080"]
     environment:
       - GATEWAY_URL=http://gateway:4000

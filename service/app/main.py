@@ -14,8 +14,8 @@ from psycopg_pool import AsyncConnectionPool
 from redis.asyncio import Redis
 
 from app.api import chat, operator, system
-from app.config import (BUDGET_HARD_RATIO, BUDGET_SOFT_RATIO, DAILY_BUDGET_USD, DB_CONN,
-                        GATEWAY_API_KEY, REDIS_URL)
+from app.config import (APP_VERSION, BUDGET_HARD_RATIO, BUDGET_SOFT_RATIO, DAILY_BUDGET_USD,
+                        DB_CONN, GATEWAY_API_KEY, REDIS_URL)
 from app.llm.budget import BudgetPolicy
 from app.observability.logger import log_event
 from app.observability.metrics import observe_http
@@ -51,7 +51,7 @@ async def lifespan(app: FastAPI):
     await app.state.db.close()
     await app.state.http.aclose()
 
-app = FastAPI(title="Helpdesk LLM service", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Helpdesk LLM service", version=APP_VERSION, lifespan=lifespan)
 
 # ---------------------------------------------------------------------------
 # metrics middleware (W6) — рахує кожен HTTP-запит для GET /metrics

@@ -41,6 +41,8 @@ jobs:
         run: echo "LITELLM_MASTER_KEY=sk-ci-$(openssl rand -hex 24)" | tee -a .env >> "$GITHUB_ENV"
 
       - name: Up stack (no UI, evals do not need it)
+        env:
+          APP_VERSION: ${{ github.sha }}   # build-arg → version in logs and /health
         run: docker compose up -d --build service
 
       - name: Wait for service

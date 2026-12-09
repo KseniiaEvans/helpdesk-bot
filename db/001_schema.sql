@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS requests (
     model               TEXT,
     provider            TEXT,
     prompt_version      TEXT,
+    app_version         TEXT, -- build (git SHA) of the service that handled the request
     latency_ms          INTEGER,
     finish_reason       TEXT,
     prompt_tokens       INTEGER,
