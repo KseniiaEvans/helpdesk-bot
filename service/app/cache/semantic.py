@@ -33,13 +33,15 @@ async def embed(
     dims: int,
     timeout_s: float = 2.0,
     request_id=None,
-    extra: dict | None = None,     # ← нове: наприклад {"task_type": "SEMANTIC_SIMILARITY"}
+    extra: dict | None = None,  # provider-specific fields, e.g. {"task_type": "SEMANTIC_SIMILARITY"}
 ) -> Embedding | None:
     """None = embedding недоступний → semantic cache просто пропускаємо."""
     try:
         resp = await http.post(
             f"{gateway_url}/v1/embeddings",
-            json={"model": model, "input": [text], "dimensions": dims},
+            # extra goes first so it cannot override model, input or dimensions:
+            # the dims check below must compare against the size we asked for
+            json={**(extra or {}), "model": model, "input": [text], "dimensions": dims},
             headers={"X-Request-ID": str(request_id)} if request_id else None,
             timeout=timeout_s,   # коротко: цей виклик стоїть на шляху кожного запиту
         )
