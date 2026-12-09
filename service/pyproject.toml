@@ -1,0 +1,41 @@
+# Service settings in one place: dependencies and test configuration.
+#
+# The service is an application, not a library, so there is no [project] table or build
+# step: dependencies are PEP 735 dependency groups that pip (>= 25.1) installs directly.
+#
+#   pip install --group runtime    # what the Docker image needs
+#   pip install --group dev        # runtime + tests, linter, pip-audit (local dev, CI)
+#
+# From the repo root, point pip at this file: pip install --group service/pyproject.toml:dev
+
+[dependency-groups]
+runtime = [
+    "fastapi==0.166.0",
+    "uvicorn[standard]==0.56.0",
+    "httpx==0.29.0",
+    "psycopg[binary]==3.3.10",
+    "psycopg-pool==3.3.4",
+    "redis==8.2.0",
+    "prometheus-client==0.26.0",
+]
+dev = [
+    { include-group = "runtime" },
+    "pytest==9.2.0",
+    "httpx2==2.18.1",     # HTTP client behind FastAPI's TestClient (starlette >= 1.10 deprecates plain httpx there)
+    "ruff==0.17.6",
+    "pip-audit==2.10.1",  # run locally: pip-audit (checks installed packages for known vulnerabilities)
+]
+
+# pytest finds this file when run from the repo root too (e.g. `pytest service/tests/unit`),
+# so service modules import the same way everywhere.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]   # import the app package (app.main, app.llm.routing, ...) without sys.path hacks
+addopts = "-ra"
+filterwarnings = [
+    # Deprecations fail the run, so an upgrade shows them before it breaks the code.
+    # starlette and FastAPI raise their own warning classes (UserWarning subclasses), so list them too.
+    "error::DeprecationWarning",
+    "error::starlette.exceptions.StarletteDeprecationWarning",
+    "error::fastapi.exceptions.FastAPIDeprecationWarning",
+]

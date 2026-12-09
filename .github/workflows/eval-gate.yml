@@ -1,16 +1,46 @@
 name: eval-gate
-# Шаблон для студентського репозиторію (корінь = вміст starter/).
-# Піднімає стек, ганяє evals проти сервісу, блокує regression на pull request.
+
+# Up stack, run evals against the service, block regression on pull request
 on:
   pull_request:
 
 jobs:
+  # Cheap checks without Docker: lint + unit tests (fallback, breaker, cache, HITL).
+  # Runs in parallel with `eval`; make both required checks in branch protection.
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: service/pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install pip==26.3   # --group (PEP 735) needs pip >= 25.1
+          pip install --group service/pyproject.toml:dev
+
+      - name: Lint (ruff)
+        run: ruff check service evals
+
+      - name: Unit tests (pytest)
+        run: pytest service/tests/unit -q
+
+      - name: Eval runner tests (pytest)
+        run: pytest evals/tests -q
+
   eval:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Up stack (без UI — для evals не потрібен)
+      - name: Gateway key for this run
+        run: echo "LITELLM_MASTER_KEY=sk-ci-$(openssl rand -hex 24)" | tee -a .env >> "$GITHUB_ENV"
+
+      - name: Up stack (no UI, evals do not need it)
         run: docker compose up -d --build service
 
       - name: Wait for service
@@ -23,11 +53,12 @@ jobs:
           docker compose logs
           exit 1
 
-      - name: Wait for gateway (холодний LiteLLM дає 500 на перший запит)
+      - name: Wait for gateway (a cold LiteLLM answers 500 to the first request)
         run: |
           for i in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:4000/v1/chat/completions \
               -H "Content-Type: application/json" \
+              -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
               -d '{"model":"mock","messages":[{"role":"user","content":"hi"}]}' || true)
             if [ "$code" = "200" ]; then exit 0; fi
             sleep 5
@@ -40,14 +71,23 @@ jobs:
         with:
           python-version: "3.12"
 
-      # поріг 19/20 — свідомо суворіший за мінімум hw5 (ceil(0.85·20) = 17):
-      # на mock відповіді детерміновані, тож будь-яке падіння — регресія, а не флейк.
-      # Запас у 1 кейс — на одиничний збій інфраструктури CI. Пояснення — у README.
-      # Той самий поріг — у локальній команді (GETTING_STARTED.md).
+      # Gate: at least 95% of cases pass AND every "critical": true case passes.
+      # 95% (19 of 20) is stricter than the course minimum of 85%: mock answers are
+      # deterministic, so a failed case is a regression, not model noise.
       - name: Evals
         env:
           SERVICE_URL: http://localhost:8080
-        run: python evals/run.py --dataset evals/golden.jsonl --threshold 19
+        run: >
+          python evals/run.py --dataset evals/golden.jsonl --min-pass-rate 0.95
+          --report eval-report.json --markdown "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: eval-report.json
+          if-no-files-found: ignore
 
       - name: Logs on failure
         if: failure()

@@ -1,37 +1,40 @@
 services:
   ui:
     build: ./ui
-    ports: ["4200:4200"]
+    ports: ["127.0.0.1:4200:4200"]
     depends_on: [service]
 
   service:
     build: ./service
-    ports: ["8080:8080"]
+    ports: ["127.0.0.1:8080:8080"]
     environment:
       - GATEWAY_URL=http://gateway:4000
       - DB_CONN=host=postgres dbname=llmops user=llmops password=llmops
       - MODEL=${MODEL:-mock}
       - CACHE_TTL_S=${CACHE_TTL_S:-86400}
       - REDIS_URL=redis://redis:6379/0
-      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-}   # порожньо = semantic cache вимкнено
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-}   # empty = semantic cache is disabled
       - BREAKER_HALF_OPEN=${BREAKER_HALF_OPEN:-1}
       - APPROVAL_TTL_S=${APPROVAL_TTL_S:-3600}
       - INJECTION_GUARD=${INJECTION_GUARD:-1}
+      - GATEWAY_API_KEY=${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
     depends_on: [gateway, postgres, redis]
 
   gateway:
-    # nightly-тег рухомий — пінимо перевірений digest, щоб у всіх студентів був той самий gateway
+    # pin the image to a specific digest to avoid unexpected changes in the future
     image: ghcr.io/berriai/litellm:main-latest@sha256:80ea654c506da9083503d00c1b323b2fecddf17af6add9bf01b2603938e17bd2
     command: ["--config", "/app/config.yaml", "--port", "4000"]
-    ports: ["4000:4000"]
+    ports: ["127.0.0.1:4000:4000"]
     volumes:
       - ./gateway/litellm-config.yaml:/app/config.yaml:ro
-    # ключі провайдерів — лише тут, і лише з файлу (для mock він не потрібен,
-    # тому required: false). НЕ дублюй їх у environment: той має вищий
-    # пріоритет і перебив би env_file порожнім значенням.
+    # provider keys are only here, and only from the file (for mock it is not needed,
+    # so required: false). Do NOT duplicate them in environment: that has higher
+    # priority and would override env_file with an empty value.
     env_file:
       - path: gateway/.env
         required: false
+    environment:
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
     depends_on: [mock-provider]
 
   mock-provider:
@@ -44,7 +47,7 @@ services:
       - POSTGRES_USER=llmops
       - POSTGRES_PASSWORD=llmops
       - POSTGRES_DB=llmops
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes:
       - ./db/001_schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
       - ./db/002_promote_prompt.sql:/docker-entrypoint-initdb.d/002_promote_prompt.sql:ro
@@ -55,15 +58,15 @@ services:
 
   redis:
     image: redis:7
-    ports: ["6379:6379"]   # лише для dev, щоб ходити redis-cli з хоста
+    ports: ["127.0.0.1:6379:6379"]   # only for dev, to go to redis-cli from host;
     command:
       - redis-server
       - --maxmemory
       - "128mb"
       - --maxmemory-policy
-      - allkeys-lru        # переповнення → витісняємо найдавніше використане, а не OOM на SET
+      - allkeys-lru              # On overflow, evict the least recently used key instead of running out of memory on SET
       - --save
-      - ""                 # без RDB-знімків: це кеш, втратити його при рестарті — нормально
+      - ""                 # no RDB snapshots: this is a cache, losing it on restart is normal
       - --appendonly
       - "no"
     healthcheck:
@@ -76,12 +79,11 @@ services:
   ollama:
     image: ollama/ollama:0.40.5
     profiles: ["ollama"]
-    ports:
-      - "11434:11434"
+    ports: ["127.0.0.1:11434:11434"]
     volumes:
       - ollama:/root/.ollama
 
-  # --- зовнішні дашборди (W6, опційно): docker compose --profile monitoring up -d
+  # --- external dashboards: docker compose --profile monitoring up -d
   prometheus:
     image: prom/prometheus:v3.5.0
     profiles: ["monitoring"]
@@ -89,7 +91,7 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=30d   # history retention: 30 days
-    ports: ["9090:9090"]
+    ports: ["127.0.0.1:9090:9090"]
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
@@ -99,7 +101,7 @@ services:
   grafana:
     image: grafana/grafana:12.1.0
     profiles: ["monitoring"]
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=admin   # local dev only, change in production
       - GF_AUTH_ANONYMOUS_ENABLED=true     # dashboard is accessible without login (read-only)

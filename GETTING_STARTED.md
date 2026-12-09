@@ -48,9 +48,11 @@ Mock-провайдер працює лише всередині docker-мере
 
 ### Опційно (лише якщо розробляєш компонент поза контейнером)
 
-- **.NET 8 SDK** — щоб білдити / запускати `service` чи `mock-provider` локально без Docker.
+- **.NET 8 SDK** — щоб білдити / запускати `mock-provider` локально без Docker.
 - **Node 20 + npm** — щоб запускати `ui` локально (Angular CLI підтягнеться з `devDependencies`).
-- **Python 3.12** — щоб ганяти `evals` з хоста (у стеку і CI окремо не потрібен).
+- **Python 3.12** — щоб ганяти юніт-тести сервісу й `evals` з хоста. Залежності сервісу
+  лежать у `service/pyproject.toml`; встановлення й запуск тестів — у README, розділ Tests
+  (коротко: pip 25.1+, потім `pip install --group service/pyproject.toml:dev`).
 
 ### Реальний ключ провайдера
 
@@ -66,6 +68,9 @@ Mock-провайдер працює лише всередині docker-мере
 
 ```bash
 # ти в корені клону стартера — або свого репо, створеного з нього (§12, крок 0)
+# один раз: ключ, яким сервіс автентифікується в gateway (.env у .gitignore)
+echo "LITELLM_MASTER_KEY=sk-$(openssl rand -hex 24)" >> .env
+
 docker compose up --build -d
 docker compose ps
 ```
@@ -74,6 +79,12 @@ docker compose ps
 далі всі перевірки йдуть через `docker compose exec` і `curl`. Без нього
 доведеться або тримати друге вікно, або гасити стек кожного разу.
 `docker compose ps` показує, що піднялося: п'ять сервісів, статус `Up`, порти.
+
+> **Ключ gateway.** LiteLLM пропускає лише запити з `Authorization: Bearer <LITELLM_MASTER_KEY>`.
+> Compose бере значення з кореневого `.env` і передає його двом контейнерам: gateway
+> (як master key) і service (як `GATEWAY_API_KEY`). Без ключа `docker compose up`
+> зупиниться з повідомленням `set LITELLM_MASTER_KEY in .env`. Це не ключ провайдера:
+> ключі провайдерів і далі лежать лише в `gateway/.env`, і сервіс їх не бачить.
 
 Перший запуск довгий: тягне образи (LiteLLM, Postgres) і білдить .NET + Angular. Далі — швидко.
 
@@ -124,6 +135,7 @@ docker compose down -v     # + стерти дані Postgres (чистий ст
 ```
 .
 ├─ docker-compose.yml          # весь стек одним файлом
+├─ .env                        # LITELLM_MASTER_KEY — ключ доступу до gateway (не комітиться, §2)
 ├─ .github/workflows/
 │  └─ eval-gate.yml            # CI: піднімає стек, ганяє evals, блокує regression на PR
 │
@@ -273,7 +285,7 @@ Eval прогоняє кейси з `golden.jsonl` через сервіс і р
 docker run --rm --network helpdesk-bot_default \
   -e SERVICE_URL=http://service:8080 -e PYTHONUTF8=1 \
   -v "$(pwd)/evals:/e:ro" python:3.12-slim \
-  python /e/run.py --dataset /e/golden.jsonl --threshold 19
+  python /e/run.py --dataset /e/golden.jsonl --min-pass-rate 0.95
 ```
 
 `<project>` — префікс мережі (звичайно ім'я папки; глянь `docker network ls`).
@@ -288,7 +300,7 @@ docker run --rm --network helpdesk-bot_default \
 MSYS_NO_PATHCONV=1 docker run --rm --network <project>_default \
   -e SERVICE_URL=http://service:8080 -e PYTHONUTF8=1 \
   -v "$(pwd -W)/evals:/e:ro" python:3.12-slim \
-  python /e/run.py --dataset /e/golden.jsonl --threshold 19
+  python /e/run.py --dataset /e/golden.jsonl --min-pass-rate 0.95
 ```
 
 `MSYS_NO_PATHCONV=1` захищає шляхи-аргументи контейнера, а `$(pwd -W)` дає
@@ -298,15 +310,18 @@ Windows-шлях джерела монтування, який Docker Desktop р
 Або з хоста (якщо `8080` вільний і без проксі):
 
 ```bash
-SERVICE_URL=http://localhost:8080 python evals/run.py --dataset evals/golden.jsonl --threshold 19
+SERVICE_URL=http://localhost:8080 python evals/run.py --dataset evals/golden.jsonl --min-pass-rate 0.95
 ```
 
 ```powershell
 # PowerShell-варіант того самого
-$env:SERVICE_URL="http://localhost:8080"; python evals/run.py --dataset evals/golden.jsonl --threshold 19
+$env:SERVICE_URL="http://localhost:8080"; python evals/run.py --dataset evals/golden.jsonl --min-pass-rate 0.95
 ```
 
-Вихід: `eval: 20/20 passed, threshold 19`, код виходу `0` (green) або `1` (red).
+Останній рядок виводу — вердикт, напр. `eval: 20/20 passed (100%), required 19 (95%), critical failures: none → PASS`;
+код виходу `0` (green) або `1` (red). Гейт червоний і тоді, коли впав хоч один кейс із
+`"critical": true` (red-team, сміттєва відповідь, повернення коштів), навіть якщо загальний
+відсоток вище порогу. Формат датасету й опції — у [evals/README.md](evals/README.md).
 
 **Як гейт ловить регресію:** сервіс шле system-промпт зі словом «support» → mock віддає
 канонічні відповіді → evals зелені. Зламай промпт (прибери «support») → mock почне
@@ -336,10 +351,12 @@ Mock падає на замовлення — двома способами:
 |---|---|
 | `project name must not be empty` при `docker compose up` | Тека, з якої запускаєш, має назву з не-ASCII символами (кирилиця) — Compose виводить ім'я проєкту з назви теки й таку не приймає. Клонуй у шлях із латиниці, або задай ім'я явно: `docker compose -p llmops up --build -d`. |
 | Чат відповідає «Сервіс тимчасово недоступний» одразу після `up` | LiteLLM стартує довше за решту: контейнер `Up`, але порт 4000 ще не приймає. Зачекай ~30 с. Перевірка: `curl -s -o /dev/null -w "%{http_code}" http://localhost:4000/health/liveliness` має дати `200`. Якщо і за кілька хвилин `000` — дивись `docker compose logs gateway`. |
+| `docker compose up` падає з `set LITELLM_MASTER_KEY in .env` | У корені репозиторію немає файлу `.env` або в ньому немає ключа. Створи його командою з §2: `echo "LITELLM_MASTER_KEY=sk-$(openssl rand -hex 24)" >> .env`. Ключ має починатися з `sk-`. |
+| `curl` до gateway (`:4000/v1/...`) повертає `401` | Запит без ключа gateway. Додай `-H "Authorization: Bearer $LITELLM_MASTER_KEY"` (значення — з кореневого `.env`). `/health/liveliness` працює без ключа. |
 | `port is already allocated` при `up` | Порт зайнятий іншим процесом. Звільни його або перемап через **локальний override**: скопіюй `docker-compose.override.yml.example` зі стартера в `docker-compose.override.yml` і зміни порти. Увага: Compose **зливає** списки `ports` при мержі — в override перед списком потрібен `!override`, інакше отримаєш обидва мапінги. Override не комітиться (він у `.gitignore`) — CI очікує стандартні порти, і закомічений override завалить крок Wait for service у гейті тижня 6. Після перемапу всі команди цього гайду читай із новим портом. |
-| `up` пройшов, а порт поводиться дивно (Windows) | Тихий подвійний бінд: на Windows `up` може **не впасти** при зайнятому порту — на ньому опиняються два слухачі (docker-proxy і чужий процес), і `localhost` / `127.0.0.1` / `[::1]` дають різні відповіді. Перевіряй трійкою: `curl http://localhost:8080/health`, `http://127.0.0.1:8080/health`, `http://[::1]:8080/health` — усі три мають віддати той самий `{"status":"ok"}`; якщо ні — одразу зсувай порти через override. |
+| `up` пройшов, а порт поводиться дивно (Windows) | Тихий подвійний бінд: на Windows `up` може **не впасти** при зайнятому порту — на ньому опиняються два слухачі (docker-proxy і чужий процес). Порти стеку опубліковані лише на IPv4 `127.0.0.1`, тому перевіряй трійкою: `curl http://127.0.0.1:8080/health` і `curl http://localhost:8080/health` мають віддати той самий `{"status":"ok"}`, а `curl http://[::1]:8080/health` — **не відповісти взагалі** (на IPv6 наш контейнер не слухає). Якщо `[::1]` щось відповідає або дві перші відповіді різні — на порту сидить чужий процес: одразу зсувай порти через override. |
 | `curl localhost:8080` дає чужу відповідь / 404 | На хості вже щось слухає цей порт (напр. локальний Apache/pgAdmin). Перемап порт (див. перший рядок) або тестуй усередині мережі. |
-| Python/скрипт дає 404 на `localhost`, а curl — ок | Різний резолв `localhost` (IPv4/IPv6) або **корпоративний проксі** ганяє `localhost`. Постав `NO_PROXY=localhost,127.0.0.1` або ганяй усередині docker-мережі. Перемикання на `127.0.0.1` допомагає лише якщо на IPv4 сидить саме наш контейнер — при зайнятому порту воно заведе в чужий процес; спершу перевір трійкою з рядка вище. |
+| Python/скрипт дає 404 на `localhost`, а curl — ок | Різний резолв `localhost` (IPv4/IPv6) або **корпоративний проксі** ганяє `localhost`. Постав `NO_PROXY=localhost,127.0.0.1` або ганяй усередині docker-мережі. Порти стеку опубліковані лише на IPv4, тож надійніше звертатися на `127.0.0.1` замість `localhost` — якщо тільки на цьому порту не сидить чужий процес; спершу перевір трійкою з рядка вище. |
 | Перший `/chat` повільний або порожній | Gateway (LiteLLM) холодний на першому виклику. Повтори — далі швидко. |
 | Кирилиця в `curl -d` перетворюється на `?` | Git Bash на Windows псує non-ASCII в аргументах. Шли через чат/UI, з файлу (`--data @file.json`) або з Linux-контейнера. |
 | `ui` не відкривається | Дочекайся `Application bundle generation complete` в `docker compose logs ui`; перший білд Angular довгий. |
@@ -482,6 +499,10 @@ docker compose config | grep -c ANTHROPIC_API_KEY
 (підстав ім'я своєї змінної). `1` — ключ доїхав, `0` — ні: або файл названо інакше, або лежить не в
 `gateway/`. Рахуємо, а не друкуємо: `docker compose config` показав би значення
 ключа відкритим текстом. Сам файл у `.gitignore`, у репозиторій не потрапить.
+
+> **`LITELLM_MASTER_KEY` у `gateway/.env` не клади.** Він потрібен і gateway, і сервісу,
+> а `gateway/.env` читає лише gateway. Тому master key живе в кореневому `.env` (§2):
+> одне місце, одна ротація, а ключі провайдерів так і лишаються невидимими для сервісу.
 
 Два попередження перед перемиканням:
 
