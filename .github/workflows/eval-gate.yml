@@ -20,7 +20,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install pip==25.3   # --group (PEP 735) needs pip >= 25.1
+          python -m pip install pip==26.3   # --group (PEP 735) needs pip >= 25.1
           pip install --group service/pyproject.toml:dev
 
       - name: Lint (ruff)

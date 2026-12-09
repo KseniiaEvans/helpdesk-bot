@@ -90,7 +90,8 @@ CI runs two jobs on every PR: `unit` (ruff + unit tests) and `eval` (the whole s
 ### Local environment
 
 Service dependencies live in `service/pyproject.toml` as dependency groups: `runtime` is what
-the Docker image installs, `dev` adds pytest and ruff on top. Installing groups needs pip 25.1+.
+the Docker image installs, `dev` adds pytest, ruff and pip-audit on top (plus httpx2, the HTTP
+client FastAPI's TestClient needs). Installing groups needs pip 25.1+.
 
 ```bash
 cd service
@@ -110,6 +111,7 @@ From the repo root the same install is `pip install --group service/pyproject.to
 pytest service/tests/unit                   # unit tests
 pytest evals/tests                          # tests of the eval runner itself
 ruff check service evals                    # linter, same as CI
+pip-audit                                   # known vulnerabilities in installed packages
 
 pytest service/tests/unit/test_fallback.py  # one file
 pytest service/tests/unit -k breaker        # tests whose name contains "breaker"

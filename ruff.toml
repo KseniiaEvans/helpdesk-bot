@@ -1,0 +1,7 @@
+# Lint settings for all Python in the repo (service/, evals/).
+# The rule set is listed explicitly: a ruff upgrade must not change what CI enforces.
+target-version = "py312"   # same Python as the Docker image and CI
+
+[lint]
+# ruff's classic defaults: syntax errors, unused imports and variables, undefined names
+select = ["E4", "E7", "E9", "F"]
