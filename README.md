@@ -6,8 +6,8 @@ An LLM support assistant built as a production-style LLMOps system. Every model 
 through one control plane that guards, routes, caches, retries, logs and prices it, and every
 pull request is gated by automated evals.
 
-The whole stack runs locally on a mock provider,
-so no API keys are needed.
+The whole stack runs locally on a mock provider, so no provider API keys are needed.
+The only secret is a locally generated key that protects the gateway.
 
 ![Helpdesk Bot architecture](docs/helpdesk-architecture.svg)
 
@@ -15,7 +15,7 @@ so no API keys are needed.
 
 | Area | What it does |
 |---|---|
-| **Control plane** | A FastAPI service owns every decision: routing, fallback, cost and policies. The LiteLLM gateway only talks to models and is the only place that holds provider keys. |
+| **Control plane** | A FastAPI service owns every decision: routing, fallback, cost and policies. The LiteLLM gateway only talks to models and is the only place that holds provider keys. Every call to the gateway must carry its master key. |
 | **Prompt registry** | Versioned prompts in Postgres. Promote or roll back with one API call, no redeploy. `prompt_version` is written to every log row. |
 | **Routing & budget** | Intent tiers (FAQ / standard / escalation) map to a model chain. Daily budget: 80% → cheaper routes only, 100% → hard stop or human handoff. |
 | **Response cache** | Redis, keyed by model + system prompt + normalized message, so a new prompt version invalidates it automatically. A hit costs 0 tokens and $0. |
@@ -42,14 +42,22 @@ so no API keys are needed.
 ## Quick start
 
 ```bash
+# once: generate the gateway master key (.env is git-ignored)
+echo "LITELLM_MASTER_KEY=sk-$(openssl rand -hex 24)" >> .env
+
 docker compose up --build -d
 ```
+
+Compose reads `LITELLM_MASTER_KEY` from the root `.env` and passes it to two containers: the
+gateway requires it on every call, and the service sends it as `Authorization: Bearer`. Without
+it, `docker compose up` stops with `set LITELLM_MASTER_KEY in .env`. Provider keys stay in
+`gateway/.env`, which only the gateway reads.
 
 | URL | What |
 |---|---|
 | http://localhost:4200 | Chat and Ops Console |
 | http://localhost:8080/docs | Service API (OpenAPI) |
-| http://localhost:4000 | LiteLLM gateway |
+| http://localhost:4000 | LiteLLM gateway (send `Authorization: Bearer $LITELLM_MASTER_KEY`; `/health/liveliness` needs no key) |
 
 - **Monitoring:** `docker compose --profile monitoring up --build -d` starts Grafana on
   http://localhost:3000 and Prometheus alerts on http://localhost:9090/alerts.
@@ -71,7 +79,8 @@ Provider outage, quality regression and cost spike scenarios are in the
 
 ## Eval gate
 
-The gate (`.github/workflows/eval-gate.yml`, job `eval`) runs on every PR. Run the same check locally:
+The gate (`.github/workflows/eval-gate.yml`, job `eval`) runs on every PR. It generates a throwaway
+gateway key for each run, so no secrets are stored in GitHub. Run the same check locally:
 
 ```bash
 SERVICE_URL=http://localhost:8080 python evals/run.py --dataset evals/golden.jsonl --threshold 19

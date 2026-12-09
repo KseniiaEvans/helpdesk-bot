@@ -38,6 +38,7 @@ from metrics import CONTENT_TYPE_LATEST, observe_http, render_metrics
 # ---------------------------------------------------------------------------
 # config — налаштування беремо з оточення (задаються в docker-compose.yml)
 # ---------------------------------------------------------------------------
+GATEWAY_API_KEY = os.environ["GATEWAY_API_KEY"] # no key - service won't start
 GATEWAY_URL = os.getenv("GATEWAY_URL", "http://gateway:4000")
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 
@@ -64,12 +65,17 @@ if CACHE_TTL_S <= 0:
 # ---------------------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.http = httpx.AsyncClient(timeout=60.0)
+    app.state.http = httpx.AsyncClient(
+        timeout=60.0, 
+        headers={"Authorization": f"Bearer {GATEWAY_API_KEY}"}
+    )
     app.state.db = AsyncConnectionPool(
         DB_CONN, min_size=1, max_size=10, open=False, kwargs={"row_factory": dict_row}
     )
-    app.state.budget = BudgetPolicy(app.state.db, budget_usd=DAILY_BUDGET_USD,
-                                soft=BUDGET_SOFT_RATIO, hard=BUDGET_HARD_RATIO)
+    app.state.budget = BudgetPolicy(
+        app.state.db, budget_usd=DAILY_BUDGET_USD,
+        soft=BUDGET_SOFT_RATIO, hard=BUDGET_HARD_RATIO
+    )
     app.state.redis = Redis.from_url(REDIS_URL, decode_responses=True)
     await app.state.db.open()
 

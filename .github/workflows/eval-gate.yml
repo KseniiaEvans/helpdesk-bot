@@ -10,6 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Gateway key for this run
+        run: echo "LITELLM_MASTER_KEY=sk-ci-$(openssl rand -hex 24)" | tee -a .env >> "$GITHUB_ENV"
+
       - name: Up stack (без UI — для evals не потрібен)
         run: docker compose up -d --build service
 

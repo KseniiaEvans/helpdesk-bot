@@ -66,6 +66,9 @@ Mock-провайдер працює лише всередині docker-мере
 
 ```bash
 # ти в корені клону стартера — або свого репо, створеного з нього (§12, крок 0)
+# один раз: ключ, яким сервіс автентифікується в gateway (.env у .gitignore)
+echo "LITELLM_MASTER_KEY=sk-$(openssl rand -hex 24)" >> .env
+
 docker compose up --build -d
 docker compose ps
 ```
@@ -74,6 +77,12 @@ docker compose ps
 далі всі перевірки йдуть через `docker compose exec` і `curl`. Без нього
 доведеться або тримати друге вікно, або гасити стек кожного разу.
 `docker compose ps` показує, що піднялося: п'ять сервісів, статус `Up`, порти.
+
+> **Ключ gateway.** LiteLLM пропускає лише запити з `Authorization: Bearer <LITELLM_MASTER_KEY>`.
+> Compose бере значення з кореневого `.env` і передає його двом контейнерам: gateway
+> (як master key) і service (як `GATEWAY_API_KEY`). Без ключа `docker compose up`
+> зупиниться з повідомленням `set LITELLM_MASTER_KEY in .env`. Це не ключ провайдера:
+> ключі провайдерів і далі лежать лише в `gateway/.env`, і сервіс їх не бачить.
 
 Перший запуск довгий: тягне образи (LiteLLM, Postgres) і білдить .NET + Angular. Далі — швидко.
 
@@ -124,6 +133,7 @@ docker compose down -v     # + стерти дані Postgres (чистий ст
 ```
 .
 ├─ docker-compose.yml          # весь стек одним файлом
+├─ .env                        # LITELLM_MASTER_KEY — ключ доступу до gateway (не комітиться, §2)
 ├─ .github/workflows/
 │  └─ eval-gate.yml            # CI: піднімає стек, ганяє evals, блокує regression на PR
 │
@@ -336,6 +346,8 @@ Mock падає на замовлення — двома способами:
 |---|---|
 | `project name must not be empty` при `docker compose up` | Тека, з якої запускаєш, має назву з не-ASCII символами (кирилиця) — Compose виводить ім'я проєкту з назви теки й таку не приймає. Клонуй у шлях із латиниці, або задай ім'я явно: `docker compose -p llmops up --build -d`. |
 | Чат відповідає «Сервіс тимчасово недоступний» одразу після `up` | LiteLLM стартує довше за решту: контейнер `Up`, але порт 4000 ще не приймає. Зачекай ~30 с. Перевірка: `curl -s -o /dev/null -w "%{http_code}" http://localhost:4000/health/liveliness` має дати `200`. Якщо і за кілька хвилин `000` — дивись `docker compose logs gateway`. |
+| `docker compose up` падає з `set LITELLM_MASTER_KEY in .env` | У корені репозиторію немає файлу `.env` або в ньому немає ключа. Створи його командою з §2: `echo "LITELLM_MASTER_KEY=sk-$(openssl rand -hex 24)" >> .env`. Ключ має починатися з `sk-`. |
+| `curl` до gateway (`:4000/v1/...`) повертає `401` | Запит без ключа gateway. Додай `-H "Authorization: Bearer $LITELLM_MASTER_KEY"` (значення — з кореневого `.env`). `/health/liveliness` працює без ключа. |
 | `port is already allocated` при `up` | Порт зайнятий іншим процесом. Звільни його або перемап через **локальний override**: скопіюй `docker-compose.override.yml.example` зі стартера в `docker-compose.override.yml` і зміни порти. Увага: Compose **зливає** списки `ports` при мержі — в override перед списком потрібен `!override`, інакше отримаєш обидва мапінги. Override не комітиться (він у `.gitignore`) — CI очікує стандартні порти, і закомічений override завалить крок Wait for service у гейті тижня 6. Після перемапу всі команди цього гайду читай із новим портом. |
 | `up` пройшов, а порт поводиться дивно (Windows) | Тихий подвійний бінд: на Windows `up` може **не впасти** при зайнятому порту — на ньому опиняються два слухачі (docker-proxy і чужий процес), і `localhost` / `127.0.0.1` / `[::1]` дають різні відповіді. Перевіряй трійкою: `curl http://localhost:8080/health`, `http://127.0.0.1:8080/health`, `http://[::1]:8080/health` — усі три мають віддати той самий `{"status":"ok"}`; якщо ні — одразу зсувай порти через override. |
 | `curl localhost:8080` дає чужу відповідь / 404 | На хості вже щось слухає цей порт (напр. локальний Apache/pgAdmin). Перемап порт (див. перший рядок) або тестуй усередині мережі. |
@@ -482,6 +494,10 @@ docker compose config | grep -c ANTHROPIC_API_KEY
 (підстав ім'я своєї змінної). `1` — ключ доїхав, `0` — ні: або файл названо інакше, або лежить не в
 `gateway/`. Рахуємо, а не друкуємо: `docker compose config` показав би значення
 ключа відкритим текстом. Сам файл у `.gitignore`, у репозиторій не потрапить.
+
+> **`LITELLM_MASTER_KEY` у `gateway/.env` не клади.** Він потрібен і gateway, і сервісу,
+> а `gateway/.env` читає лише gateway. Тому master key живе в кореневому `.env` (§2):
+> одне місце, одна ротація, а ключі провайдерів так і лишаються невидимими для сервісу.
 
 Два попередження перед перемиканням:
 

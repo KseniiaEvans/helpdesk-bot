@@ -10,12 +10,15 @@
 
 ## 0. Перед стартом
 
-Усі команди виконуються **з кореня репозиторію**. Хости задаються двома змінними:
+Усі команди виконуються **з кореня репозиторію**. Хости й ключ gateway задаються змінними:
 
 ```bash
 # стандартні порти
 export SVC=http://localhost:8080
 export GW=http://localhost:4000
+
+# ключ gateway — з кореневого .env (створюється один раз, див. README → Quick start)
+export LITELLM_MASTER_KEY=$(grep '^LITELLM_MASTER_KEY=' .env | cut -d= -f2-)
 ```
 
 > Якщо стек піднятий з `demo-ports.yml`, підставте зсунуті порти — це єдина
@@ -64,7 +67,7 @@ docker compose exec -T postgres psql -U llmops -d llmops -c "SELECT created_at::
 docker compose logs service | grep -E 'llm_attempt_failed|llm_request_error|breaker_'
 
 # Готовність gateway (холодний LiteLLM віддає 500 на перші запити) — чекаємо 200
-curl -s -o /dev/null -w "%{http_code}\n" -X POST $GW/v1/chat/completions -H "Content-Type: application/json" -d '{"model":"mock","messages":[{"role":"user","content":"hi"}]}'
+curl -s -o /dev/null -w "%{http_code}\n" -X POST $GW/v1/chat/completions -H "Authorization: Bearer $LITELLM_MASTER_KEY" -H "Content-Type: application/json" -d '{"model":"mock","messages":[{"role":"user","content":"hi"}]}'
 ```
 
 ---
@@ -99,7 +102,7 @@ docker compose up --build -d
 Зачекайте ~30 с і переконайтеся, що gateway готовий (має бути `200`; якщо `500` — почекати й повторити):
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}\n" -X POST $GW/v1/chat/completions -H "Content-Type: application/json" -d '{"model":"mock","messages":[{"role":"user","content":"hi"}]}'
+curl -s -o /dev/null -w "%{http_code}\n" -X POST $GW/v1/chat/completions -H "Authorization: Bearer $LITELLM_MASTER_KEY" -H "Content-Type: application/json" -d '{"model":"mock","messages":[{"role":"user","content":"hi"}]}'
 ```
 
 **Крок 1. Нормальна робота** — «Як скинути пароль?» (у чаті UI або так):
