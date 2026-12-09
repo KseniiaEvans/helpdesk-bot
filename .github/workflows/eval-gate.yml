@@ -31,6 +31,7 @@ jobs:
           for i in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w "%{http_code}" -X POST http://localhost:4000/v1/chat/completions \
               -H "Content-Type: application/json" \
+              -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
               -d '{"model":"mock","messages":[{"role":"user","content":"hi"}]}' || true)
             if [ "$code" = "200" ]; then exit 0; fi
             sleep 5
