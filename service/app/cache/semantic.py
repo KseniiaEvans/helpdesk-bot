@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from logger import log_event
+from app.observability.logger import log_event
 
 
 @dataclass(frozen=True)

@@ -4,16 +4,16 @@ import uuid
 
 import pytest
 
-import approvals
-import main
-import tools
-from tools import ToolCategory, ToolSpec, ToolStatus, run_tool
+from app.tools import approvals
+from app import config
+from app.tools import runtime
+from app.tools.runtime import ToolCategory, ToolSpec, ToolStatus, run_tool
 
 from .fakes import ESCALATION, FakeRedis, tool_call
 
 
 def test_run_tool_refuses_side_effect_without_approval(monkeypatch):
-    assert tools.TOOLS["create_ticket"].requires_approval   # tickets only go through HITL
+    assert runtime.TOOLS["create_ticket"].requires_approval   # tickets only go through HITL
     calls = 0
 
     async def ticket(args):
@@ -23,7 +23,7 @@ def test_run_tool_refuses_side_effect_without_approval(monkeypatch):
 
     spec = ToolSpec("gated_ticket", ToolCategory.SIDE_EFFECT, 1.0, {}, ticket,
                     requires_approval=True)
-    monkeypatch.setitem(tools.TOOLS, "gated_ticket", spec)
+    monkeypatch.setitem(runtime.TOOLS, "gated_ticket", spec)
     r = FakeRedis()
     res = asyncio.run(run_tool("gated_ticket", {}, idem_key="k", redis=r))
     assert res.status is ToolStatus.NEEDS_APPROVAL
@@ -46,7 +46,7 @@ def test_chat_creates_approval_instead_of_ticket(stack):
     ("executing", None, "вже обробляється, id=ab12cd34"),
     ("approved", "тікет #T-1a2b", "вже опрацьовано: тікет #T-1a2b"),
     ("rejected", "дублікат", "оператор відхилив це звернення: дублікат"),
-    ("failed", "таймаут", main.HANDOFF_ANSWER),
+    ("failed", "таймаут", config.HANDOFF_ANSWER),
 ])
 def test_repeated_request_reports_approval_state(stack, state, result, expected):
     stack.approval_reply = ("ab12cd34", state, result)

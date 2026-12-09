@@ -1,5 +1,5 @@
 """Circuit breaker: a failing model is skipped, and a probe request closes the breaker."""
-import breaker
+from app.llm import breaker
 
 from .fakes import STANDARD, fail, ok
 

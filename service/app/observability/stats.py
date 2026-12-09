@@ -1,6 +1,6 @@
 # stats.py — підрахунок статистики
 from redis.asyncio import Redis
-from logger import log_event
+from app.observability.logger import log_event
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 

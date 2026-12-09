@@ -5,8 +5,8 @@ from enum import Enum
 from typing import Awaitable, Callable
 import json
 import hashlib
-from logger import log_event
-from stats import incr_failure
+from app.observability.logger import log_event
+from app.observability.stats import incr_failure
 import re
 
 IDEM_TTL_S = 24 * 3600         # скільки пам'ятаємо результат виконаної дії

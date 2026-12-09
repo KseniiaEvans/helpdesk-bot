@@ -4,7 +4,7 @@ from psycopg.rows import dict_row
 import uuid
 from decimal import Decimal
 import os
-from logger import log_event
+from app.observability.logger import log_event
 
 FALLBACK_VERSION = os.getenv("FALLBACK_VERSION", "none")
 FALLBACK_PROMPT_BODY = os.getenv(

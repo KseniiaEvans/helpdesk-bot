@@ -1,8 +1,8 @@
 """Tool runtime: argument handling, validation, timeouts, and a tool called from /chat."""
 import asyncio
 
-import tools
-from tools import ToolCategory, ToolSpec, ToolStatus, fill_missing_args, run_tool
+from app.tools import runtime
+from app.tools.runtime import ToolCategory, ToolSpec, ToolStatus, fill_missing_args, run_tool
 
 from .fakes import BrokenRedis, tool_call
 
@@ -24,10 +24,10 @@ def test_tool_timeout_returns_message_from_spec(monkeypatch):
 
     spec = ToolSpec("slow_tool", ToolCategory.READ, 0.05, {}, slow,
                     requires_approval=False, timeout_message="таймаут!")
-    monkeypatch.setitem(tools.TOOLS, "slow_tool", spec)
+    monkeypatch.setitem(runtime.TOOLS, "slow_tool", spec)
     res = asyncio.run(run_tool("slow_tool", {}))
     assert res.status is ToolStatus.TIMEOUT
-    assert res.text == "таймаут!"   # taken from ToolSpec, not hardcoded in main.py
+    assert res.text == "таймаут!"   # taken from ToolSpec, not hardcoded in the chat handler
 
 
 def test_read_tool_works_when_redis_down():

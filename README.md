@@ -154,8 +154,10 @@ several runs of a stable prompt.
 ## Repository layout
 
 ```
-service/         FastAPI control plane: router, cache, breaker, guardrails, tools, approvals, metrics;
-                 dependencies in pyproject.toml, unit tests in tests/unit/
+service/         FastAPI control plane, code in app/: api/ (public chat, operator console, system),
+                 llm/ (gateway, routing, breaker, pricing, budget), tools/ (runtime, HITL approvals),
+                 cache/, observability/, guardrails; dev scripts in scripts/, unit tests in
+                 tests/unit/, dependencies in pyproject.toml
 gateway/         LiteLLM config: models and provider keys
 mock-provider/   .NET mock LLM with failure injection (503, 429, delay, garbage)
 db/              Postgres schema, seed data, SQL functions

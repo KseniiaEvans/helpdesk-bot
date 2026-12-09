@@ -5,9 +5,9 @@ only what lives behind the network in production is replaced.
 """
 from contextlib import asynccontextmanager
 
-from budget import BudgetDecision
-from gateway import CallResult
-from router import BudgetMode
+from app.llm.budget import BudgetDecision
+from app.llm.gateway import CallResult
+from app.llm.routing import BudgetMode
 
 # Messages with a known route (see router.classify)
 FAQ = "Як скинути пароль?"                            # faq tier: mock-mini -> mock-strong
@@ -67,7 +67,7 @@ class FakePool:
 
 
 class FakeGateway:
-    """Replaces main.call_gateway.
+    """Replaces app.api.chat.call_gateway.
 
     Each model has a queue of replies; the last reply repeats until replaced.
     A call to a model without a scripted reply fails the test, so an

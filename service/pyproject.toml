@@ -30,7 +30,7 @@ dev = [
 # so service modules import the same way everywhere.
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]   # import service modules (main, router, tools, ...) without sys.path hacks
+pythonpath = ["."]   # import the app package (app.main, app.llm.routing, ...) without sys.path hacks
 addopts = "-ra"
 filterwarnings = [
     # Deprecations fail the run, so an upgrade shows them before it breaks the code.

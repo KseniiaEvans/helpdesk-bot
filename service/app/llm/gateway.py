@@ -1,6 +1,6 @@
 # Одна спроба виклику моделі через LiteLLM gateway.
 # Збій повертається як значення (ok=False), а не як виняток —
-# так fallback-ланцюг у main.py вирішує «наступна модель чи стоп» без try.
+# так fallback-ланцюг в api/chat.py вирішує «наступна модель чи стоп» без try.
 #
 # Що тут НЕ робимо (свідомо): не виконуємо інструменти, не розбираємо їхні
 # arguments, не пишемо в кеш і БД. Це підсумок запиту, а не спроби, і
@@ -15,7 +15,7 @@ class CallResult(NamedTuple):
     ok: bool
     status: int                      # HTTP-статус; 0 = відповіді не було взагалі
     answer: str = ""
-    tool_calls: list | None = None   # сирі tool_calls — розбір і виконання в main.py
+    tool_calls: list | None = None   # сирі tool_calls — розбір і виконання в api/chat.py
     finish_reason: str | None = None
     resolved_model: str | None = None
     prompt_tokens: int | None = None
@@ -60,7 +60,7 @@ async def call_gateway(
                           error=response.text[:500])
 
     # 3. 200, але тіло непридатне → теж збій, статус лишається 200
-    #    (у main.py заглушка замінить його на 503)
+    #    (в api/chat.py заглушка замінить його на 503)
     try:
         data = response.json()
         choice = data["choices"][0]

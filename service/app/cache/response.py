@@ -1,11 +1,11 @@
-# cache.py — кеш відповідей моделі (тема 5)
+# Model response cache in Redis (topic 5).
 import hashlib
 import json
 import time
 
 from redis.asyncio import Redis
 
-from logger import log_event
+from app.observability.logger import log_event
 
 RESPONSE_PREFIX = "resp:"
 CACHE_PREFIX = "cache:"

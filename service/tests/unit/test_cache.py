@@ -1,7 +1,7 @@
 """Response cache: a hit costs nothing; failures and tool answers are never cached."""
 import pytest
 
-import main
+from app import config
 
 from .fakes import FAQ, STANDARD, fail, ok, tool_call
 
@@ -20,7 +20,7 @@ def test_repeated_question_is_served_from_cache(stack):
 def test_failed_answer_is_not_cached(stack):
     stack.gateway.reply("mock-mini", fail(503), ok("Тепер працює"))
     stack.gateway.reply("mock-strong", fail(503))
-    assert stack.chat(STANDARD)["content"] == main.FALLBACK_GATEWAY_ANSWER
+    assert stack.chat(STANDARD)["content"] == config.FALLBACK_GATEWAY_ANSWER
     assert stack.chat(STANDARD)["content"] == "Тепер працює"   # the stub answer was not cached
 
 

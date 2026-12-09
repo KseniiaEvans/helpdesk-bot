@@ -1,10 +1,10 @@
-# app/budget.py
+# Daily budget policy: picks the budget mode (normal / economy / hard_stop) from today's spend.
 import logging
 from dataclasses import dataclass
 
 from psycopg_pool import AsyncConnectionPool
 
-from router import BudgetMode
+from app.llm.routing import BudgetMode
 
 log = logging.getLogger(__name__)
 

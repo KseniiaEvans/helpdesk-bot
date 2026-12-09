@@ -1,7 +1,7 @@
 """Prometheus /metrics: Redis counters exported as-is, HTTP metrics keyed by route template."""
 import asyncio
 
-from metrics import REGISTRY, observe_http, render_metrics
+from app.observability.metrics import REGISTRY, observe_http, render_metrics
 
 from .fakes import BrokenRedis, FakeRedis
 

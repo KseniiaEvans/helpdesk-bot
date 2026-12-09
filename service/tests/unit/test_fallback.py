@@ -1,9 +1,9 @@
 """Fallback chain: which errors move to the next model and what the user gets when all fail."""
 import pytest
 
-import breaker
-import main
-from stats import FAILURES_KEY, FALLBACK_COUNTER_KEY
+from app.llm import breaker
+from app import config
+from app.observability.stats import FAILURES_KEY, FALLBACK_COUNTER_KEY
 
 from .fakes import ESCALATION, STANDARD, fail, ok
 
@@ -29,7 +29,7 @@ def test_provider_failures_are_counted_by_reason(stack):
 def test_client_error_does_not_fall_back_or_trip_breaker(stack):
     stack.gateway.reply("mock-mini", fail(400))
     r = stack.chat(STANDARD)
-    assert r["content"] == main.FALLBACK_GATEWAY_ANSWER
+    assert r["content"] == config.FALLBACK_GATEWAY_ANSWER
     assert stack.gateway.models == ["mock-mini"]        # strong would fail the same way
     assert breaker.health("mock-mini") == "ok"
 
@@ -38,7 +38,7 @@ def test_all_models_down_gives_controlled_error(stack):
     stack.gateway.reply("mock-mini", fail(503))
     stack.gateway.reply("mock-strong", fail(503))
     r = stack.chat(STANDARD)
-    assert r["content"] == main.FALLBACK_GATEWAY_ANSWER
+    assert r["content"] == config.FALLBACK_GATEWAY_ANSWER
     row = stack.rows[-1]
     assert row["http_status"] == 503 and row["cost_usd"] is None   # unknown is not free
 
@@ -46,5 +46,5 @@ def test_all_models_down_gives_controlled_error(stack):
 def test_escalation_failure_hands_off_without_downgrade(stack):
     stack.gateway.reply("mock-strong", fail(503))
     r = stack.chat(ESCALATION)
-    assert r["content"] == main.HANDOFF_ANSWER
+    assert r["content"] == config.HANDOFF_ANSWER
     assert stack.gateway.models == ["mock-strong"]      # never downgrade to mini

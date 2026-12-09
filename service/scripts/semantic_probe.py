@@ -1,13 +1,13 @@
 # semantic_probe.py — калібрування порогу semantic cache.
-# Запуск: cd service && GATEWAY_URL=http://localhost:4000 python semantic_probe.py
+# Run from service/: GATEWAY_URL=http://localhost:4000 python -m scripts.semantic_probe
 import asyncio
 import logging
 import os
 
 import httpx
 
-from cache import normalize
-from semantic import cosine, embed
+from app.cache.response import normalize
+from app.cache.semantic import cosine, embed
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # прибрати "HTTP Request: ..." з виводу
 

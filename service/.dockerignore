@@ -4,5 +4,6 @@ __pycache__/
 .env
 # tests and dev tooling stay out of the production image
 tests/
+scripts/
 .ruff_cache/
 .pytest_cache/

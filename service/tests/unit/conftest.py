@@ -4,10 +4,11 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-import approvals
-import breaker
-import db
-import main
+from app.tools import approvals
+from app.llm import breaker
+from app import db
+from app import main
+from app.api import chat as chat_api
 
 from .fakes import PROMPT, FakeBudget, FakeGateway, FakePool, FakeRedis
 
@@ -33,7 +34,7 @@ def stack(monkeypatch):
         s.created.append(kwargs)
         return s.approval_reply
 
-    monkeypatch.setattr(main, "call_gateway", s.gateway)
+    monkeypatch.setattr(chat_api, "call_gateway", s.gateway)
     monkeypatch.setattr(db, "get_active_prompt", get_active_prompt)
     monkeypatch.setattr(db, "log_request", log_request)
     monkeypatch.setattr(approvals, "create", create_approval)

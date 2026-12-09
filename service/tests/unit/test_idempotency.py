@@ -5,8 +5,8 @@ the same way POST /approvals/{id}/approve calls it.
 """
 import asyncio
 
-import tools
-from tools import ToolCategory, ToolSpec, ToolStatus, action_key, run_tool
+from app.tools import runtime
+from app.tools.runtime import ToolCategory, ToolSpec, ToolStatus, action_key, run_tool
 
 from .fakes import BrokenRedis, FakeRedis
 
@@ -32,7 +32,7 @@ def test_different_key_gives_new_ticket():
 def test_idempotency_record_has_ttl():
     r = FakeRedis()
     create_ticket(r, "abc")
-    assert r.ttl["idem:create_ticket:abc"] == tools.IDEM_TTL_S
+    assert r.ttl["idem:create_ticket:abc"] == runtime.IDEM_TTL_S
 
 
 def test_concurrent_same_key_executes_once(monkeypatch):
@@ -46,7 +46,7 @@ def test_concurrent_same_key_executes_once(monkeypatch):
 
     spec = ToolSpec("slow_ticket", ToolCategory.SIDE_EFFECT, 1.0, {}, slow_ticket,
                     requires_approval=False)
-    monkeypatch.setitem(tools.TOOLS, "slow_ticket", spec)
+    monkeypatch.setitem(runtime.TOOLS, "slow_ticket", spec)
     r = FakeRedis()
 
     async def double_click():
@@ -66,7 +66,7 @@ def test_timeout_keeps_action_locked(monkeypatch):
         return "never"
 
     spec = ToolSpec("hang", ToolCategory.SIDE_EFFECT, 0.05, {}, hang, requires_approval=False)
-    monkeypatch.setitem(tools.TOOLS, "hang", spec)
+    monkeypatch.setitem(runtime.TOOLS, "hang", spec)
     r = FakeRedis()
     first = asyncio.run(run_tool("hang", {}, idem_key="k", redis=r))
     second = asyncio.run(run_tool("hang", {}, idem_key="k", redis=r))

@@ -17,7 +17,7 @@ import os
 import time
 from dataclasses import dataclass
 
-from logger import log_event
+from app.observability.logger import log_event
 
 FAIL_THRESHOLD = 3
 OPEN_S = 30.0

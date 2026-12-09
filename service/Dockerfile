@@ -5,6 +5,7 @@ WORKDIR /app
 COPY pyproject.toml .
 RUN pip install --no-cache-dir pip==26.3 \
  && pip install --no-cache-dir --group runtime
-COPY . .
+# Only the application package goes into the image: tests and dev scripts stay out.
+COPY app/ ./app/
 EXPOSE 8080
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

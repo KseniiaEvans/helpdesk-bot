@@ -8,9 +8,9 @@ from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter,
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 from redis.asyncio import Redis
 
-from cache import CACHE_PREFIX
-from logger import log_event
-from stats import FAILURE_REASONS, FAILURES_KEY, FALLBACK_COUNTER_KEY
+from app.cache.response import CACHE_PREFIX
+from app.observability.logger import log_event
+from app.observability.stats import FAILURE_REASONS, FAILURES_KEY, FALLBACK_COUNTER_KEY
 
 __all__ = ["CONTENT_TYPE_LATEST", "observe_http", "render_metrics"]
 

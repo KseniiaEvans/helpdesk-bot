@@ -1,8 +1,8 @@
 """Tier routing, request logging and the daily budget policy."""
 import pytest
 
-import main
-from router import BudgetMode
+from app import config, main
+from app.llm.routing import BudgetMode
 
 from .fakes import ESCALATION, FAQ, STANDARD, FakeBudget, fail, ok
 
@@ -33,12 +33,12 @@ def test_economy_mode_drops_the_expensive_fallback(stack):
     main.app.state.budget = FakeBudget(BudgetMode.ECONOMY)
     stack.gateway.reply("mock-mini", fail(503))
     r = stack.chat(STANDARD)
-    assert r["content"] == main.FALLBACK_GATEWAY_ANSWER
+    assert r["content"] == config.FALLBACK_GATEWAY_ANSWER
     assert stack.gateway.models == ["mock-mini"]        # no fallback to mock-strong
 
 
 def test_hard_stop_answers_without_calling_the_model(stack):
     main.app.state.budget = FakeBudget(BudgetMode.HARD_STOP)
     r = stack.chat(STANDARD)
-    assert r["content"] == main.FALLBACK_BUDGET_ANSWER
+    assert r["content"] == config.FALLBACK_BUDGET_ANSWER
     assert stack.gateway.calls == []

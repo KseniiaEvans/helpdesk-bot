@@ -8,7 +8,7 @@ from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from logger import log_event
+from app.observability.logger import log_event
 
 APPROVAL_TTL_S = int(os.getenv("APPROVAL_TTL_S", "3600"))
 DEDUP_WINDOW_S = 24 * 3600

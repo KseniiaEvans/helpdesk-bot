@@ -92,7 +92,7 @@ reset_breakers() {
   LOG_SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 }
 
-HAS_BREAKER=0; [ -f service/breaker.py ] && HAS_BREAKER=1
+HAS_BREAKER=0; [ -f service/app/llm/breaker.py ] && HAS_BREAKER=1
 
 # ---------------------------------------------------------------------------
 echo "== 0. Prerequisites"
@@ -204,7 +204,7 @@ if [ "$HAS_BREAKER" = "1" ]; then
     echo "   (scenario without half-open skipped; run with NO_HALF_OPEN=1)"
   fi
 else
-  echo "== 6. Circuit breaker: no service/breaker.py, skipping (optional)"
+  echo "== 6. Circuit breaker: no service/app/llm/breaker.py, skipping (optional)"
 fi
 
 echo
