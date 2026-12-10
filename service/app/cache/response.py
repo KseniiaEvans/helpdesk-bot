@@ -41,6 +41,12 @@ async def cache_get(redis: Redis, key: str) -> str | None:
         # пошкоджений або старий формат запису — вважаємо, що його немає
         log_event("cache_corrupted", cache_key=key, error=repr(e))
         return None
+    
+    if not isinstance(answer, str) or not answer.strip():
+        # An empty answer is not a hit: report it and treat it as a miss,
+        # so the next clean answer overwrites the entry.
+        log_event("cache_corrupted", cache_key=key, error="empty answer")
+        return None
 
     age_s = time.time() - created_at
     if age_s >= ttl_s:
@@ -63,7 +69,7 @@ async def cache_set(redis: Redis, key: str, answer: str, ttl_s: int) -> None:
         log_event("cache_error", op="set", error=repr(e))
 
 
-async def cache_count(redis: Redis, name: str) -> None:
+async def cache_incr_count(redis: Redis, name: str) -> None:
     # лічильники в Redis: спільні для всіх екземплярів сервісу й переживають рестарт
     try:
         await redis.incr(f"{CACHE_PREFIX}{name}")

@@ -1,6 +1,8 @@
 """Tool runtime: argument handling, validation, timeouts, and a tool called from /chat."""
 import asyncio
+import pytest 
 
+from app import config
 from app.tools import runtime
 from app.tools.runtime import ToolCategory, ToolSpec, ToolStatus, fill_missing_args, run_tool
 
@@ -65,3 +67,11 @@ def test_chat_runs_read_tool_and_appends_its_result(stack):
     r = stack.chat("Де моє замовлення #555?")
     assert r["tool"] == "lookup_order"
     assert "#555" in r["content"] and "оплачено" in r["content"]
+
+@pytest.mark.xfail(strict=True, reason="P1-8: empty reply, fixed by the tool loop")
+def test_unknown_tool_without_text_gets_safe_answer(stack):
+    # run_tool returns UNKNOWN_TOOL with no text; the user must not get an empty reply
+    stack.gateway.reply("mock-mini", tool_call("delete_everything", ""))
+    r = stack.chat("Де моє замовлення #555?")
+    assert r["content"] == config.GARBAGE_ANSWER
+    assert stack.rows[-1]["http_status"] == 502        # counted in the error rate

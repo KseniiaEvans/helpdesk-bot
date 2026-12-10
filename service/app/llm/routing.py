@@ -54,13 +54,29 @@ ROUTES_BY_BUDGET: dict[BudgetMode, dict[Tier, tuple[str, ...]]] = {
     BudgetMode.ECONOMY: ECONOMY_ROUTES,
 }
 
-FAQ_INTENTS: dict[str, tuple[str, ...]] = {
-    "reset_password": ("скинути пароль", "забув пароль", "reset password"),
-    "working_hours":  ("графік роботи", "години роботи", "working hours"),
-    "delivery_time":  ("термін доставки", "скільки йде доставка"),
-    "return_policy": ("правила повернення", "як повернути", "return policy"),
-    "instruction": ("інструкція", "як користуватися", "instruction"),
+
+@dataclass(frozen=True)
+class FaqIntent:
+    keywords: tuple[str, ...]
+    cacheable: bool # Required on purpose: a new intent cannot be added without a caching decision.
+
+FAQ_INTENTS: dict[str, FaqIntent] = {
+    "reset_password": FaqIntent(("скинути пароль", "забув пароль", "reset password"), cacheable=True),
+    "working_hours":  FaqIntent(("графік роботи", "години роботи", "working hours"), cacheable=True),
+    "delivery_time":  FaqIntent(("термін доставки", "скільки йде доставка"), cacheable=True),
+    "return_policy": FaqIntent(("правила повернення", "як повернути", "return policy"), cacheable=True),
+    "instruction": FaqIntent(("інструкція", "як користуватися", "instruction"), cacheable=True),
 }
+
+
+def is_cacheable(intent: str | None) -> bool:
+    """Whether answers for this intent may be cached.
+
+    Fail-closed: no intent (non-FAQ tiers) or an unknown intent is never cached.
+    """
+    spec = FAQ_INTENTS.get(intent) if intent is not None else None
+    return spec is not None and spec.cacheable
+
 
 ESCALATION_STRONG = ("поверніть", "повернути гроші", "повернення коштів",
                      "терміново", "refund", "скарг", "urgent")
@@ -73,6 +89,7 @@ class RouteDecision:
     models: tuple[str, ...]
     reason: str
     intent: str | None = None
+    cacheable: bool = False  # fail-closed; route() takes the value from FAQ_INTENTS
     handoff_on_failure: bool = False
     budget_mode: BudgetMode = BudgetMode.NORMAL
     budget_restricted: bool = False  # чи бюджет реально змінив маршрут (для логів/дашборду)
@@ -100,8 +117,8 @@ def classify(text: str) -> tuple[Tier, str, str | None]:
         if kw in text:
             return Tier.ESCALATION, f"escalation_kw:{kw}", None
 
-    for intent, keywords in FAQ_INTENTS.items():
-        if any(kw in text for kw in keywords):
+    for intent, spec in FAQ_INTENTS.items():
+        if any(kw in text for kw in spec.keywords):
             return Tier.FAQ, f"faq_intent:{intent}", intent
 
     for kw in ESCALATION_WEAK:
@@ -117,6 +134,8 @@ def route(message: str, budget_mode: BudgetMode | str, default_model: str) -> Ro
         raise ValueError("hard_stop must be handled in /chat before routing")
 
     tier, reason, intent = classify(message.lower())
+    # Both returns below carry it: without it the explicit model would silently lose the cache.
+    cacheable = is_cacheable(intent)
 
     # Реальний ключ: модель задана явно, але tier все одно рахуємо для логів.
     # Бюджет маршрут не змінює (дешевшої альтернативи немає), але режим логуємо.
@@ -126,6 +145,7 @@ def route(message: str, budget_mode: BudgetMode | str, default_model: str) -> Ro
             models=(default_model,),
             reason="explicit_model",
             intent=intent,
+            cacheable=cacheable,
             budget_mode=budget_mode,
         )
 
@@ -136,6 +156,7 @@ def route(message: str, budget_mode: BudgetMode | str, default_model: str) -> Ro
         models=models,
         reason=reason,
         intent=intent,
+        cacheable=cacheable,
         handoff_on_failure=(tier is Tier.ESCALATION),
         budget_mode=budget_mode,
         budget_restricted=(models != TIER_ROUTES[tier]), # якщо бюджет обмежив вибір моделі - True, інакше False
