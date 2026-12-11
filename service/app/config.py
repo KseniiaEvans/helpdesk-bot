@@ -4,6 +4,11 @@ Read once at import time; a missing GATEWAY_API_KEY stops the service on start.
 """
 import os
 
+# Build identity, written into every log event. The Docker build bakes the git SHA
+# into APP_VERSION (build-arg); "dev" means a local run outside the image.
+SERVICE_NAME = "helpdesk-service"
+APP_VERSION = os.getenv("APP_VERSION", "dev")
+
 # Connections
 GATEWAY_API_KEY = os.environ["GATEWAY_API_KEY"] # no key - service won't start
 GATEWAY_URL = os.getenv("GATEWAY_URL", "http://gateway:4000")

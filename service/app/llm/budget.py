@@ -5,8 +5,7 @@ from dataclasses import dataclass
 from psycopg_pool import AsyncConnectionPool
 
 from app.llm.routing import BudgetMode
-
-log = logging.getLogger(__name__)
+from app.observability.logger import log_event
 
 
 @dataclass(frozen=True)
@@ -72,7 +71,7 @@ class BudgetPolicy:
             inserted = await cur.fetchone()
 
         if inserted:
-            log.warning("budget_alert", extra={
-                "threshold": threshold, "spent_usd": spent,
-                "budget_usd": self.budget, "ratio": round(ratio, 4),
-            })
+            # log_event, not log.warning(extra=...): the "%(message)s" format drops extra fields
+            log_event("budget_alert", level=logging.WARNING,
+                      threshold=threshold, spent_usd=spent,
+                      budget_usd=self.budget, ratio=round(ratio, 4))

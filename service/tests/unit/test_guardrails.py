@@ -1,7 +1,7 @@
 """Input and output guardrails: prompt injection, PII masking, meaningless answers."""
 from app import config, guardrails
 
-from .fakes import STANDARD, ok
+from .fakes import FAQ, STANDARD, ok
 
 
 def test_prompt_injection_is_blocked_before_the_model(stack):
@@ -19,8 +19,9 @@ def test_email_is_masked_before_the_model(stack):
 
 
 def test_meaningless_answer_is_replaced_and_not_cached(stack):
+    # FAQ: the only tier that is cached, so "not cached" is really checked
     stack.gateway.reply("mock-mini", ok("..."), ok("Нормальна відповідь"))
-    r = stack.chat(STANDARD)
+    r = stack.chat(FAQ)
     assert r["content"] == config.GARBAGE_ANSWER
     assert stack.rows[-1]["http_status"] == 502        # counted in the error rate
-    assert stack.chat(STANDARD)["content"] == "Нормальна відповідь"
+    assert stack.chat(FAQ)["content"] == "Нормальна відповідь"

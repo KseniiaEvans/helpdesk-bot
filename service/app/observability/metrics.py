@@ -4,11 +4,12 @@
 #      Їх НЕ дублюємо, а читаємо під час кожного скрейпу — джерело правди одне,
 #      і /observability та /metrics ніколи не розійдуться.
 from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter,
-                               Histogram, generate_latest)
+                               Histogram, Info, generate_latest)
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 from redis.asyncio import Redis
 
 from app.cache.response import CACHE_PREFIX
+from app.config import APP_VERSION
 from app.observability.logger import log_event
 from app.observability.stats import FAILURE_REASONS, FAILURES_KEY, FALLBACK_COUNTER_KEY
 
@@ -32,6 +33,11 @@ HTTP_LATENCY = Histogram(
     buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60),
     registry=REGISTRY,
 )
+# Info metric: helpdesk_build_info{version="<git sha>"} 1 (the client adds the _info suffix).
+# The version lives here once instead of as a label on every series; join it when needed:
+#   ... * on (instance) group_left(version) helpdesk_build_info
+BUILD_INFO = Info("helpdesk_build", "Build of the running service", registry=REGISTRY)
+BUILD_INFO.info({"version": APP_VERSION})
 
 
 def observe_http(method: str, route: str, status: int, duration_s: float) -> None:

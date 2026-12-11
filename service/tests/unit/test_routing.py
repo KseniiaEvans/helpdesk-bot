@@ -2,9 +2,17 @@
 import pytest
 
 from app import config, main
-from app.llm.routing import BudgetMode
+from app.llm.routing import BudgetMode, route
 
 from .fakes import ESCALATION, FAQ, STANDARD, FakeBudget, fail, ok
+
+
+# "mock" takes the tier routes, any other model the explicit-model branch of route()
+@pytest.mark.parametrize("default_model", ["mock", "gemini-3.8-flash"])
+@pytest.mark.parametrize("message, cacheable", [(FAQ, True), (STANDARD, False), (ESCALATION, False)])
+def test_route_sets_cacheable_for_mock_and_explicit_model(default_model, message, cacheable):
+    decision = route(message, BudgetMode.NORMAL, default_model=default_model)
+    assert decision.cacheable is cacheable
 
 
 @pytest.mark.parametrize("message, tier, model", [

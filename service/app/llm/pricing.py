@@ -1,4 +1,5 @@
 # pricing.py — [W2] навчальні тарифи, USD за 1k токенів
+import logging
 from decimal import Decimal
 from app.observability.logger import log_event
 
@@ -9,7 +10,9 @@ PRICES: dict[str, tuple[Decimal, Decimal]] = {
 
 def calc_cost(model: str, prompt_tokens: int, completion_tokens: int) -> Decimal | None:
     price = PRICES.get(model)
-    log_event("calc_cost", model=model, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+    # debug: runs on every LLM call; the cost itself is already stored in the requests row
+    log_event("calc_cost", level=logging.DEBUG, model=model,
+              prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
     
     if price is None or prompt_tokens is None or completion_tokens is None:
         return None  # невідомо ≠ безкоштовно → NULL у лозі

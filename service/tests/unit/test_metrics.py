@@ -1,6 +1,7 @@
 """Prometheus /metrics: Redis counters exported as-is, HTTP metrics keyed by route template."""
 import asyncio
 
+from app.config import APP_VERSION
 from app.observability.metrics import REGISTRY, observe_http, render_metrics
 
 from .fakes import BrokenRedis, FakeRedis
@@ -30,6 +31,12 @@ def test_redis_down_exports_no_fake_zeros():
     text = render(BrokenRedis())
     assert "helpdesk_redis_counters_up 0.0" in text
     assert "helpdesk_fallbacks_total" not in text
+
+
+def test_build_info_exported():
+    # the version is a label on a constant 1, so Prometheus can join it to other series
+    text = render(FakeRedis())
+    assert f'helpdesk_build_info{{version="{APP_VERSION}"}} 1.0' in text
 
 
 def test_http_counter_uses_route_template():

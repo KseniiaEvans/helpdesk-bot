@@ -18,7 +18,7 @@ The only secret is a locally generated key that protects the gateway.
 | **Control plane** | A FastAPI service owns every decision: routing, fallback, cost and policies. The LiteLLM gateway only talks to models and is the only place that holds provider keys. Every call to the gateway must carry its master key. |
 | **Prompt registry** | Versioned prompts in Postgres. Promote or roll back with one API call, no redeploy. `prompt_version` is written to every log row. |
 | **Routing & budget** | Intent tiers (FAQ / standard / escalation) map to a model chain. Daily budget: 80% → cheaper routes only, 100% → hard stop or human handoff. |
-| **Response cache** | Redis, keyed by model + system prompt + normalized message, so a new prompt version invalidates it automatically. A hit costs 0 tokens and $0. |
+| **Response cache** | Redis, keyed by model + system prompt + normalized message, so a new prompt version invalidates it automatically. A hit costs 0 tokens and $0. A semantic cache for paraphrases is [in progress](#semantic-cache-work-in-progress). |
 | **Reliability** | Fallback chain per tier, a circuit breaker per model with half-open probes, and fail-over only on 429, 5xx and timeouts. |
 | **Safety** | PII masking, prompt-injection rules (ReDoS-safe regex) and an output check for empty or meaningless answers. |
 | **Tool calls & HITL** | Tool registry with JSON Schema arguments and timeouts. Idempotency keys live in Redis. Side-effect tools wait for operator approval. |
@@ -150,6 +150,62 @@ with two prompt versions active gives two reports to compare. Dataset format and
 With a real model the answers are non-deterministic: the dataset would need more variants per
 case and checks on meaning instead of exact substrings, and the pass rate would be tuned over
 several runs of a stable prompt.
+
+## Semantic cache (work in progress)
+
+The response cache only hits when a question repeats word for word. The semantic cache should
+also catch paraphrases ("How do I reset my password?" / "I forgot my password, what now?") by
+comparing embeddings. A false hit gives the user the answer to a different question, so the
+similarity threshold is calibrated on labeled pairs before the cache goes live.
+
+**Status:** embeddings (`service/app/cache/semantic.py`) and threshold calibration are done.
+`semantic.py` is **not wired into `/chat` yet**, so the service does not use the semantic cache.
+
+**Calibration.** `service/scripts/semantic_probe.py` scores 78 labeled pairs in Ukrainian
+(`service/scripts/semantic_pairs.jsonl`):
+
+- `match` (40): paraphrases that should hit the cache;
+- `differ` (35): questions with different answers, 25 of them hard negatives that differ in one
+  word (Saturday vs Sunday, enable vs disable 2FA, reset vs change password, the same question
+  in English);
+- `never` (3): personal and tool answers. They never go into the cache and are not scored.
+
+The threshold is picked by one rule: zero false hits on the dataset, then the most hits.
+
+| Variant | Dimensions | `task_type` | Threshold | Paraphrases caught |
+|---|---|---|---|---|
+| `gem-768` | 768 | — | 0.901 | 22 / 40 |
+| `gem-768-sim` | 768 | `SEMANTIC_SIMILARITY` | 0.956 | 18 / 40 |
+| `gem-3072-sim` | 3072 | `SEMANTIC_SIMILARITY` | 0.958 | 18 / 40 |
+
+All three use `gemini-embedding-001` through the gateway. **`gem-768` is the choice:** it catches
+the most paraphrases and is the cheapest to store. `SEMANTIC_SIMILARITY` raises the similarity of
+every pair, hard negatives included, so it separates them worse, and the full 3072-dimension
+vector adds nothing over 768.
+
+**Open points:**
+
+- 0.901 sits right on the two most similar `differ` pairs, so the cache needs a margin: 0.91
+  still has zero false hits and catches 19 of 40 paraphrases.
+- Those two pairs set the threshold: return vs exchange (0.901) and reset vs change password
+  (0.900). Whether they have different answers is a business decision; if one answer covers
+  both, the threshold goes down.
+- Questions that differ in one key word stay close for every variant (Saturday vs Sunday:
+  0.890). The threshold alone does not separate them reliably; a check on such words (days,
+  numbers, places) on top of the similarity would.
+- Only FAQ answers may go into the semantic cache. Personal and tool answers never do.
+- 22 of 40 is not the production hit rate. It shows how many paraphrases the cache recognizes;
+  the real hit rate will come from traffic.
+
+Run the calibration with the stack up and `GEMINI_API_KEY` in `gateway/.env`:
+
+```bash
+cd service && set -a && source ../.env && set +a   # LITELLM_MASTER_KEY for the gateway
+python -m scripts.semantic_probe --variants gem-768
+```
+
+Requests are paced to 90 per minute (`--rpm`), and embeddings are cached in
+`scripts/.embeddings_cache.json`, so a rerun only embeds new texts.
 
 ## Repository layout
 
